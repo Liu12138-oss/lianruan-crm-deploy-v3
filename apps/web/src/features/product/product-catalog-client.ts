@@ -5,6 +5,7 @@
  */
 
 import { 响应表示业务会话失效 } from "../../api/auth-client.js";
+import { 清空阶段9列表缓存 } from "../../api/business-client.js";
 
 export interface 阶梯档位 {
   min: number;
@@ -145,6 +146,7 @@ async function 请求<T>(url: string, init: RequestInit = {}): Promise<T> {
   if (!响应.ok || !内容.success || 内容.data === undefined) {
     throw new Error(内容.error?.message || "产品接口请求失败，请稍后重试。");
   }
+  if ((init.method || "GET").toUpperCase() !== "GET") 清空阶段9列表缓存();
   return 内容.data;
 }
 

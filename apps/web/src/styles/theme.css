@@ -1603,8 +1603,8 @@ tbody tr:hover {
   --sidebar-width: 240px;
   --header-height: 52px;
   --text-primary: #1d1d1f;
-  --text-secondary: #6e6e73;
-  --text-tertiary: #a1a1a6;
+  --text-secondary: #5c5c61;
+  --text-tertiary: #6e6e73;
   --text-inverse: #ffffff;
   --border: rgba(0, 0, 0, 0.08);
   --border-light: rgba(0, 0, 0, 0.04);
@@ -5928,7 +5928,7 @@ tbody tr:hover td {
 }
 
 .v2-导航品牌文字 small {
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 10px;
 }
 
@@ -5993,11 +5993,11 @@ tbody tr:hover td {
 
 .v2-顶部主操作 {
   display: inline-flex;
-  min-height: 34px;
-  padding: 0 13px;
+  min-height: 30px;
+  padding: 0 10px;
   align-items: center;
   gap: 5px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: #2f69ed;
   color: #ffffff;
   font-size: 11px;
@@ -6008,6 +6008,23 @@ tbody tr:hover td {
 .v2-顶部主操作:hover {
   background: #1557d6;
   color: #ffffff;
+}
+
+/* 顶栏操作固定为四个等宽槽位：功能随页面变化，但位置、宽度和按钮数量不变。 */
+.v2-顶部主操作.v2-顶部操作槽 {
+  width: 88px;
+  min-width: 88px;
+  justify-content: center;
+  padding: 0 6px;
+  flex-shrink: 0;
+}
+
+.v2-顶部主操作.v2-顶部操作槽:disabled {
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #a8b3c2;
+  box-shadow: none;
+  cursor: not-allowed;
 }
 
 .v2-顶部主操作.v2-顶部次操作 {
@@ -6024,7 +6041,191 @@ tbody tr:hover td {
 }
 
 .v2-顶部业务动作 .v2-顶部动作 {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.v2-顶部业务动作 .v2-顶部动作 > button[title="帮助"],
+.v2-顶部业务动作 .v2-顶部动作 > span {
   display: none;
+}
+
+.v2-顶部业务动作 .v2-顶部动作 .v2-通知铃铛 {
+  position: relative;
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid #d8e6f3;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.88);
+  color: #61748c;
+  cursor: pointer;
+  font-size: 15px;
+}
+
+.v2-顶部业务动作 .v2-顶部动作 .v2-通知铃铛:hover {
+  border-color: #9dc0ee;
+  color: #2458a6;
+}
+
+.v2-顶部业务动作 .v2-顶部动作 .notif-count {
+  position: absolute;
+  top: -6px;
+  right: -7px;
+  display: inline-grid;
+  box-sizing: border-box;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  place-items: center;
+  border: 1px solid #ffffff;
+  border-radius: 999px;
+  background: #d93025;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.notif-panel__actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.notif-panel__unread {
+  margin-left: 6px;
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.notif-panel__all {
+  color: var(--primary);
+  font-size: 12px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.notif-panel__all:hover {
+  text-decoration: underline;
+}
+
+.notif-toast {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 999;
+  display: grid;
+  width: min(360px, calc(100vw - 32px));
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid #c7dbf6;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow: 0 14px 40px rgba(23, 65, 120, 0.2);
+  color: #273142;
+  animation: 通知提醒进入 0.22s ease both;
+}
+
+@keyframes 通知提醒进入 {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.notif-toast__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.notif-toast__head strong {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  color: #1f3a5f;
+}
+
+.notif-toast__count {
+  color: #d93025;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.notif-toast__close {
+  border: 0;
+  padding: 0 2px;
+  background: transparent;
+  color: #8a99ad;
+  cursor: pointer;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.notif-toast__close:hover {
+  color: #4b5563;
+}
+
+.notif-toast__body {
+  display: grid;
+  width: 100%;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.notif-toast__body strong {
+  color: #20324a;
+  font-weight: 700;
+}
+
+.notif-toast__body p {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: #5f7088;
+  line-height: 1.6;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.notif-toast__empty {
+  margin: 0;
+  color: #5f7088;
+  line-height: 1.6;
+}
+
+.notif-toast__foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.notif-toast__action {
+  border: 0;
+  border-radius: 6px;
+  padding: 6px 10px;
+  background: #eef5ff;
+  color: #2458a6;
+  cursor: pointer;
+  font: inherit;
+}
+
+.notif-toast__action:hover {
+  background: #e1edff;
 }
 
 .v2-顶部图标 {
@@ -6081,7 +6282,7 @@ tbody tr:hover td {
 }
 
 .v2-顶部用户文案 small {
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 10px;
 }
 
@@ -6161,7 +6362,7 @@ tbody tr:hover td {
 }
 
 .v2-二级导航项 small {
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 10px;
   line-height: 1.5;
 }
@@ -6190,7 +6391,7 @@ tbody tr:hover td {
 
 .v2-二级导航条标题 {
   margin-right: 6px;
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
   font-weight: 700;
   white-space: nowrap;
@@ -6246,10 +6447,23 @@ tbody tr:hover td {
 
 /* 原型要求：业务画板直接铺满内容区，画板与 war-kpis / war-layout 之间不得再有页面标题或面包屑。 */
 .v2-顶部导航布局 .v2-页面内容:has(> .vui.war-artboard),
-.v2-顶部导航布局 .v2-页面内容:has(> .vui.war-artboard-plain) {
+.v2-顶部导航布局 .v2-页面内容:has(> .vui.war-artboard-plain),
+.v2-顶部导航布局 .v2-页面内容:has(> .vui.线索页面) {
   padding: 0;
-  /* R23：画板页取消 1680px 内容区上限，避免宽屏下画板被二次收窄、两侧继续留白 */
+  /* 画板页取消 1680px 内容区上限，避免宽屏下被二次收窄、两侧继续留白 */
   max-width: none;
+}
+
+/* 经营总揽需要让地图、指标与底部分析铺满内容区，不再受通用 1680px 上限约束。 */
+.v2-顶部导航布局 .v2-页面内容:has(> .区域经营总览页) {
+  max-width: none;
+  padding: 20px 24px 28px;
+}
+
+/* 态势感知大屏铺满内容区，避免外层 1680px 上限造成两侧留白。 */
+.v2-顶部导航布局 .v2-页面内容:has(> .态势页) {
+  max-width: none;
+  padding: 0;
 }
 
 .v2-顶部导航布局 .v2-业务页,
@@ -6336,6 +6550,117 @@ tbody tr:hover td {
   .v2-一级导航项 {
     padding-right: 14px;
     padding-left: 14px;
+  }
+}
+
+/* 1280-1679px 窄桌面：压缩顶栏文字与间距，避免一级导航溢出覆盖右侧主操作。 */
+@media (max-width: 1679px) {
+  .v2-顶部业务导航 {
+    grid-template-columns: 174px minmax(0, 1fr) auto;
+    gap: 4px;
+    padding: 0 12px;
+  }
+
+  .v2-导航品牌 {
+    gap: 7px;
+  }
+
+  .v2-导航品牌标识 {
+    width: 30px;
+    height: 30px;
+    font-size: 14px;
+  }
+
+  .v2-导航品牌文字 strong {
+    font-size: 12px;
+  }
+
+  .v2-导航品牌文字 small,
+  .v2-顶部用户文案 small {
+    display: none;
+  }
+
+  .v2-一级导航 {
+    gap: 2px;
+  }
+
+  .v2-一级导航项 {
+    min-height: 32px;
+    padding: 0 4px;
+    font-size: 11px;
+    letter-spacing: 0;
+  }
+
+  .v2-顶部业务动作 {
+    gap: 4px;
+  }
+
+  .v2-顶部主操作 {
+    padding: 0 8px;
+    font-size: 10px;
+  }
+
+  .v2-顶部主操作.v2-顶部操作槽 {
+    width: 84px;
+    min-width: 84px;
+    padding: 0 4px;
+  }
+
+  .v2-顶部用户 {
+    gap: 4px;
+    padding-left: 6px;
+  }
+
+  .v2-顶部头像 {
+    width: 28px;
+    height: 28px;
+  }
+
+  .v2-顶部用户文案 {
+    max-width: 58px;
+  }
+
+  .v2-顶部用户文案 strong {
+    font-size: 11px;
+  }
+
+  .v2-顶部退出,
+  .v2-修改密码 {
+    padding: 0 5px;
+    font-size: 10px;
+  }
+}
+
+/* 1500px 以下品牌只保留标识，把宽度让给一级导航和固定操作槽。 */
+@media (max-width: 1500px) {
+  .v2-顶部业务导航 {
+    grid-template-columns: 34px minmax(0, 1fr) auto;
+  }
+
+  .v2-导航品牌 {
+    gap: 0;
+  }
+
+  .v2-导航品牌文字 {
+    display: none;
+  }
+}
+
+/* 1366px 及以下进一步压缩槽位与导航内边距，保证不横向溢出。 */
+@media (max-width: 1366px) {
+  .v2-顶部业务动作 {
+    gap: 3px;
+  }
+
+  .v2-顶部主操作.v2-顶部操作槽 {
+    width: 78px;
+    min-width: 78px;
+    padding: 0 3px;
+  }
+
+  .v2-一级导航项 {
+    padding: 0 3px;
+    font-size: 10px;
   }
 }
 
@@ -6599,7 +6924,7 @@ tbody tr:hover td {
 .偏好表格 td small {
   display: block;
   margin-top: 3px;
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
 }
 

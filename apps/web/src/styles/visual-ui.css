@@ -11,8 +11,8 @@
   --blue-soft: #edf5ff;
   --cyan: #55c8ff;
   --text: #172b4d;
-  --text-2: #4f6178;
-  --text-3: #8391a5;
+  --text-2: #40536b;
+  --text-3: #5f6f84;
   --line: #dce7f3;
   --line-soft: #e9f0f7;
   --surface: #ffffff;
@@ -754,6 +754,7 @@
 
 .vui .war-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 9px;
 }
@@ -815,10 +816,15 @@
 }
 
 .vui .war-record-top strong {
+  min-width: 0;
   overflow: hidden;
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.vui .war-record-top > .status {
+  flex: 0 0 auto;
 }
 
 .vui .war-record p {
@@ -833,6 +839,18 @@
 .vui .war-record-bottom {
   color: var(--text-2);
   font-size: 9px;
+}
+
+.vui .war-record-bottom > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vui .war-record-bottom > strong {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .vui .war-center {
@@ -1583,7 +1601,7 @@
 }
 
 .vui .form-control .placeholder {
-  color: #a7b3c4;
+  color: #66758a;
 }
 
 .vui .form-control.readonly {
@@ -1594,7 +1612,7 @@
 .vui .form-control svg {
   width: 14px;
   height: 14px;
-  color: #93a3b8;
+  color: #66758a;
 }
 
 .vui .filled-card {

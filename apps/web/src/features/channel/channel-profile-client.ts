@@ -1,5 +1,6 @@
 import { 响应表示业务会话失效 } from "../../api/auth-client.js";
 import type { 渠道经营摘要 } from "../../api/business-client.js";
+import { 清空阶段9列表缓存 } from "../../api/business-client.js";
 
 export interface 渠道核心档案 {
   id: string;
@@ -99,6 +100,7 @@ export async function 保存渠道核心档案(
   if (!响应.ok || !内容.success || !内容.data) {
     throw new Error(读取错误提示(内容, "保存渠道核心档案失败。"));
   }
+  清空阶段9列表缓存();
   return 内容.data;
 }
 
@@ -114,6 +116,7 @@ export async function 创建渠道商(输入: Record<string, unknown>): Promise<
   if (!响应.ok || !内容.success || !内容.data) {
     throw new Error(读取错误提示(内容, "新建渠道商失败。"));
   }
+  清空阶段9列表缓存();
   return 内容.data;
 }
 
@@ -144,5 +147,6 @@ export async function 保存渠道商层级(
   if (!响应.ok || !内容.success || !内容.data) {
     throw new Error(读取错误提示(内容, "保存渠道商层级失败。"));
   }
+  清空阶段9列表缓存();
   return 内容.data;
 }

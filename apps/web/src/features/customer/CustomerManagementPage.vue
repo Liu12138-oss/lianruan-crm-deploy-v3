@@ -1,21 +1,39 @@
 <script setup lang="ts">
 import { ElMessage } from "element-plus";
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import {
   创建商机,
+  删除客户,
+  type 商机归属候选,
   更新报备资料,
   更新订单质保,
+  查询商机归属候选,
+  查询渠道成员,
   查询阶段9全部,
+  type 渠道成员记录,
   type 阶段9记录,
 } from "../../api/business-client.js";
 import { 读取用户列表 } from "../../api/organization-client.js";
-import type { 指标项 } from "../../components/war/types.js";
+import type { 快捷筛选组 as 快捷筛选组配置, 指标项 } from "../../components/war/types.js";
 import WarKpis from "../../components/war/WarKpis.vue";
 import WarLayout from "../../components/war/WarLayout.vue";
+import WarQuickFilter from "../../components/war/WarQuickFilter.vue";
 import WarRecordCard from "../../components/war/WarRecordCard.vue";
+import BusinessDeleteConfirmDialog from "../../components/业务删除确认弹窗.vue";
 import { 业务类型选项, 记录业务类型 } from "../../shared/business/business-type.js";
+import {
+  下载列表CSV,
+  导出日期戳,
+  注册当前列表导出,
+  注销当前列表导出,
+} from "../../shared/export/current-list-export.js";
+import {
+  匹配快捷时间,
+  type 快捷时间范围值,
+  快捷时间选项列表,
+} from "../../shared/filters/quick-time-filter.js";
 import {
   客户状态文本,
   文本,
@@ -29,9 +47,14 @@ import {
 import { 联系电话错误 } from "../../shared/format/phone.js";
 import { 清除富文本标签 } from "../../shared/format/plain-text.js";
 import { use外壳前缀 } from "../../shared/navigation/shell-prefix.js";
-import { 是内部管理员, 是超级管理员 } from "../../shared/permission/role.js";
-import { 商机七阶段, 商机阶段文案, 映射商机阶段 } from "../../shared/stages/opportunity-stage.js";
+import { 可删除业务数据, 是内部管理员, 是超级管理员 } from "../../shared/permission/role.js";
+import {
+  商机七阶段,
+  商机阶段展示文案,
+  映射商机阶段,
+} from "../../shared/stages/opportunity-stage.js";
 import { useSessionStore } from "../../stores/session.js";
+import { 成交订单状态 } from "../order/order-list-filter.js";
 import RegistrationReviewActions from "./RegistrationReviewActions.vue";
 
 const 路由器 = useRouter();
@@ -42,7 +65,9 @@ const 会话 = useSessionStore();
 const 加载中 = ref(true);
 const 错误 = ref("");
 const 是超管 = computed(() => 是超级管理员(会话.user));
-const 可批量导入客户 = computed(() => 是内部管理员(会话.user));
+const 可指派客户归属 = computed(() => 是内部管理员(会话.user));
+const 可删除业务 = computed(() => 可删除业务数据(会话.user));
+const 删除直接执行 = computed(() => 是超级管理员(会话.user));
 const 转移弹窗 = ref(false);
 const 转移提交中 = ref(false);
 const 转移用户列表 = ref<Array<Record<string, unknown>>>([]);
@@ -56,8 +81,18 @@ const 当前标签 = ref("全部");
 const 搜索词 = ref("");
 const 选中区域 = ref("全部区域");
 const 选中排序 = ref("创建时间新→旧");
+const 快捷客户阶段 = ref("all");
+const 快捷保护期 = ref("all");
+const 快捷时间范围 = ref<快捷时间范围值>("all");
+const 快捷时间开始 = ref("");
+const 快捷时间结束 = ref("");
+const 快捷负责人 = ref("全部负责人");
+const 快捷渠道商 = ref("全部渠道商");
 const 当前页码 = ref(1);
 const 每页条数 = 20;
+const 删除弹窗可见 = ref(false);
+const 删除目标 = ref<阶段9记录 | null>(null);
+const 删除提交中 = ref(false);
 const 摘要记录 = ref<阶段9记录 | null>(null);
 const 摘要类型 = ref<"订单" | "商机" | null>(null);
 const 编辑档案可见 = ref(false);
@@ -65,9 +100,33 @@ const 档案提交中 = ref(false);
 const 报备商机可见 = ref(false);
 const 报备商机提交中 = ref(false);
 const 报备商机客户 = ref<阶段9记录 | null>(null);
+const 报备商机归属候选 = ref<商机归属候选>({
+  regionId: "",
+  regionName: "",
+  regionManagers: [],
+  primaryPartners: [],
+  secondaryPartners: [],
+});
 const 质保维护可见 = ref(false);
 const 质保维护提交中 = ref(false);
 const 质保维护订单 = ref<阶段9记录 | null>(null);
+const 指派归属可见 = ref(false);
+const 指派归属提交中 = ref(false);
+const 指派归属客户 = ref<阶段9记录 | null>(null);
+const 指派归属候选 = ref<商机归属候选>({
+  regionId: "",
+  regionName: "",
+  regionManagers: [],
+  primaryPartners: [],
+  secondaryPartners: [],
+});
+const 指派成员候选 = ref<渠道成员记录[]>([]);
+const 指派归属表单 = reactive({
+  一级渠道: "",
+  二级渠道: "",
+  销售负责人: "",
+  变更原因: "客户渠道与销售负责人指派",
+});
 
 const 档案表单 = reactive({
   客户名称: "",
@@ -96,6 +155,7 @@ const 报备商机表单 = reactive({
   预计金额: "",
   预计签约时间: "",
   首次跟进: "",
+  区管销售: "",
 });
 
 const 标签列表 = ["全部", "待审核", "已驳回", "保护期内"];
@@ -120,11 +180,232 @@ function 字段(row: 阶段9记录 | null | undefined, ...键列表: string[]): 
   return 文本(...键列表.map((键) => 数据[键]), ...键列表.map((键) => (row as never)?.[键]));
 }
 
+function 内部Crm同步(row: 阶段9记录 | null | undefined): Record<string, unknown> {
+  const 同步 = 原始(row).internalCrmSync;
+  return 同步 && typeof 同步 === "object" && !Array.isArray(同步)
+    ? (同步 as Record<string, unknown>)
+    : {};
+}
+
+function 内部Crm同步文本(row: 阶段9记录 | null | undefined): string {
+  const 同步 = 内部Crm同步(row);
+  const 状态 = 文本(同步.statusName, "未同步");
+  const 外部状态 = 文本(同步.externalState);
+  const 外部状态文本 =
+    {
+      pending_submit: "待发起",
+      applying: "待内部审批",
+      approved: "内部已通过",
+      rejected: "内部已驳回",
+    }[外部状态] || "";
+  return 外部状态文本 ? `${状态} · ${外部状态文本}` : 状态;
+}
+
+function 内部Crm同步时间(row: 阶段9记录 | null | undefined): string {
+  const 同步 = 内部Crm同步(row);
+  return 日期时间文本(文本(同步.succeededAt, 同步.lastAttemptAt));
+}
+
+function 内部Crm默认值文本(row: 阶段9记录 | null | undefined): string {
+  const 默认值 = 内部Crm同步(row).defaults;
+  if (!默认值 || typeof 默认值 !== "object" || Array.isArray(默认值)) return "无";
+  const 列表 = Object.entries(默认值 as Record<string, unknown>);
+  return 列表.length ? 列表.map(([键, 值]) => `${键}=${String(值)}`).join("；") : "无";
+}
+
+const 指派可选二级渠道 = computed(() => {
+  if (!指派归属表单.一级渠道) return [];
+  return 指派归属候选.value.secondaryPartners.filter(
+    (渠道) =>
+      渠道.parentPartnerUuid === 指派归属表单.一级渠道 ||
+      渠道.parentPartnerId === 指派归属表单.一级渠道,
+  );
+});
+
+const 指派最终渠道 = computed(() => 指派归属表单.二级渠道 || 指派归属表单.一级渠道);
+let 指派成员请求序号 = 0;
+
 const 区域选项 = computed(() =>
   [...new Set(客户列表.value.map((row) => 文本(row.区域)).filter(Boolean))].sort(),
 );
 
 const 排序选项 = ["创建时间新→旧", "创建时间旧→新", "金额高→低", "金额低→高"];
+
+function 客户商机阶段键(商机: 阶段9记录) {
+  return 映射商机阶段(字段(商机, "stage", "stageCode"), 商机.状态, 商机.状态名称);
+}
+
+function 客户阶段分组(row: 阶段9记录): string {
+  if (row.状态 === "pending") return "待审核";
+  if (row.状态 === "rejected") return "已驳回";
+  const 商机 = 关联商机(row);
+  const 有成交订单 = 匹配客户订单列表(row).some((订单) =>
+    成交订单状态.has(文本(订单.状态, 字段(订单, "status"))),
+  );
+  const 有成单商机 = 商机.some((项) => 客户商机阶段键(项) === "won");
+  if (有成交订单 || 有成单商机) return "已成交";
+  const 有进行中商机 = 商机.some(
+    (项) => !["won", "lost", "cancelled"].includes(客户商机阶段键(项)),
+  );
+  if (有进行中商机) return "商机推进中";
+  if (商机.length > 0) return "未成交";
+  return "待跟进";
+}
+
+function 匹配快捷保护期(row: 阶段9记录, 值: string): boolean {
+  if (值 === "all") return true;
+  const 天数 = 距今天数(row);
+  if (值 === "无保护期") return 天数 === null;
+  if (天数 === null) return false;
+  if (值 === "已到期") return 天数 < 0;
+  if (值 === "30 天内到期") return 天数 >= 0 && 天数 <= 30;
+  if (值 === "保护期内") return 天数 > 0;
+  return true;
+}
+
+const 负责人选项 = computed(() =>
+  [
+    ...new Set(客户列表.value.map((row: 阶段9记录) => 文本(row.负责人, "未维护")).filter(Boolean)),
+  ].sort((左, 右) => 左.localeCompare(右, "zh-CN")),
+);
+
+const 渠道商选项 = computed(() =>
+  [
+    ...new Set(
+      客户列表.value.map((row: 阶段9记录) => 文本(row.渠道名称, "未归属渠道")).filter(Boolean),
+    ),
+  ].sort((左, 右) => 左.localeCompare(右, "zh-CN")),
+);
+
+const 快捷筛选组 = computed<快捷筛选组配置[]>(() => [
+  {
+    键: "客户阶段",
+    标签: "客户阶段",
+    类型: "选项",
+    选项: [
+      { 标签: "全部", 值: "all" },
+      { 标签: "待审核", 值: "待审核" },
+      { 标签: "待跟进", 值: "待跟进" },
+      { 标签: "商机推进中", 值: "商机推进中" },
+      { 标签: "已成交", 值: "已成交" },
+      { 标签: "未成交", 值: "未成交" },
+      { 标签: "已驳回", 值: "已驳回" },
+    ],
+  },
+  {
+    键: "保护期",
+    标签: "保护期",
+    类型: "选项",
+    选项: [
+      { 标签: "全部", 值: "all" },
+      { 标签: "保护期内", 值: "保护期内" },
+      { 标签: "30 天内到期", 值: "30 天内到期" },
+      { 标签: "已到期", 值: "已到期" },
+      { 标签: "无保护期", 值: "无保护期" },
+    ],
+  },
+  {
+    键: "快捷时间",
+    标签: "创建时间",
+    类型: "选项",
+    选项: 快捷时间选项列表.map((项) => ({ 标签: 项.标签, 值: 项.值 })),
+    自定义日期: true,
+    自定义开始键: "快捷时间开始",
+    自定义结束键: "快捷时间结束",
+  },
+  {
+    键: "客户归属",
+    标签: "区域 / 负责人",
+    类型: "字段",
+    字段: [
+      {
+        键: "客户区域",
+        标签: "所属区域",
+        选项: [
+          { 标签: "全部区域", 值: "全部区域" },
+          ...区域选项.value.map((项) => ({ 标签: 项, 值: 项 })),
+        ],
+      },
+      {
+        键: "快捷负责人",
+        标签: "负责人",
+        选项: [
+          { 标签: "全部负责人", 值: "全部负责人" },
+          ...负责人选项.value.map((项) => ({ 标签: 项, 值: 项 })),
+        ],
+      },
+      {
+        键: "快捷渠道商",
+        标签: "渠道商",
+        选项: [
+          { 标签: "全部渠道商", 值: "全部渠道商" },
+          ...渠道商选项.value.map((项) => ({ 标签: 项, 值: 项 })),
+        ],
+      },
+    ],
+  },
+]);
+
+const 快捷筛选值 = computed<Record<string, string>>(() => ({
+  客户阶段: 快捷客户阶段.value,
+  保护期: 快捷保护期.value,
+  快捷时间: 快捷时间范围.value,
+  快捷时间开始: 快捷时间开始.value,
+  快捷时间结束: 快捷时间结束.value,
+  客户区域: 选中区域.value,
+  快捷负责人: 快捷负责人.value,
+  快捷渠道商: 快捷渠道商.value,
+}));
+
+function 处理快捷筛选更新(键: string, 值: string): void {
+  if (键 === "客户阶段") {
+    快捷客户阶段.value = 值;
+    return;
+  }
+  if (键 === "保护期") {
+    快捷保护期.value = 值;
+    return;
+  }
+  if (键 === "快捷时间") {
+    快捷时间范围.value = 值 as 快捷时间范围值;
+    if (值 !== "custom") {
+      快捷时间开始.value = "";
+      快捷时间结束.value = "";
+    }
+    return;
+  }
+  if (键 === "快捷时间开始") {
+    快捷时间开始.value = 值;
+    return;
+  }
+  if (键 === "快捷时间结束") {
+    快捷时间结束.value = 值;
+    return;
+  }
+  if (键 === "客户区域") {
+    选中区域.value = 值;
+    return;
+  }
+  if (键 === "快捷负责人") {
+    快捷负责人.value = 值;
+    return;
+  }
+  if (键 === "快捷渠道商") {
+    快捷渠道商.value = 值;
+  }
+}
+
+function 重置快捷筛选(): void {
+  搜索词.value = "";
+  快捷客户阶段.value = "all";
+  快捷保护期.value = "all";
+  快捷时间范围.value = "all";
+  快捷时间开始.value = "";
+  快捷时间结束.value = "";
+  快捷负责人.value = "全部负责人";
+  快捷渠道商.value = "全部渠道商";
+  选中区域.value = "全部区域";
+}
 
 function 时间排序值(row: 阶段9记录): number {
   const 时间 = new Date(文本(row.创建时间, row.更新时间));
@@ -155,6 +436,22 @@ const 过滤后列表 = computed(() => {
   if (当前标签.value === "保护期内") 列表 = 列表.filter((row) => (距今天数(row) ?? -1) > 0);
   if (选中区域.value && 选中区域.value !== "全部区域")
     列表 = 列表.filter((row) => 文本(row.区域) === 选中区域.value);
+  if (快捷客户阶段.value !== "all")
+    列表 = 列表.filter((row) => 客户阶段分组(row) === 快捷客户阶段.value);
+  if (快捷保护期.value !== "all")
+    列表 = 列表.filter((row) => 匹配快捷保护期(row, 快捷保护期.value));
+  if (快捷时间范围.value !== "all")
+    列表 = 列表.filter((row) =>
+      匹配快捷时间(row, 快捷时间范围.value, 快捷时间开始.value, 快捷时间结束.value, [
+        "创建时间",
+        "createdAt",
+        "created_at",
+      ]),
+    );
+  if (快捷负责人.value !== "全部负责人")
+    列表 = 列表.filter((row) => 文本(row.负责人, "未维护") === 快捷负责人.value);
+  if (快捷渠道商.value !== "全部渠道商")
+    列表 = 列表.filter((row) => 文本(row.渠道名称, "未归属渠道") === 快捷渠道商.value);
   const 关键词 = 搜索词.value.trim().toLowerCase();
   if (关键词) {
     列表 = 列表.filter((row) =>
@@ -174,6 +471,29 @@ const 过滤后列表 = computed(() => {
   return 按当前方式排序(列表);
 });
 
+function 导出客户当前列表() {
+  const 列表 = 过滤后列表.value;
+  if (!列表.length) {
+    ElMessage.warning("当前筛选条件下没有可导出的客户。");
+    return;
+  }
+  下载列表CSV(
+    `客户列表-${导出日期戳()}.csv`,
+    ["客户名称", "统一社会信用代码", "所属行业", "区域", "渠道商", "负责人", "状态", "创建时间"],
+    列表.map((row) => [
+      文本或([row.客户名称, row.标题], "未命名客户"),
+      文本(字段(row, "creditCode", "unifiedSocialCreditCode"), ""),
+      文本(字段(row, "industry"), ""),
+      文本(row.区域, ""),
+      文本(row.渠道名称, ""),
+      文本(row.负责人, ""),
+      客户状态文本(row.状态, row.状态名称),
+      日期文本(row.创建时间),
+    ]),
+  );
+  ElMessage.success(`已导出 ${列表.length} 条客户。`);
+}
+
 const 当前客户 = computed(
   () => 客户列表.value.find((row) => row.id === 选中编号.value) || 过滤后列表.value[0] || null,
 );
@@ -187,6 +507,12 @@ const 分页后列表 = computed(() => {
 watch([当前标签, 搜索词, 选中区域, 选中排序], () => {
   当前页码.value = 1;
 });
+watch(
+  [快捷客户阶段, 快捷保护期, 快捷时间范围, 快捷时间开始, 快捷时间结束, 快捷负责人, 快捷渠道商],
+  () => {
+    当前页码.value = 1;
+  },
+);
 
 watch(总页数, (页数) => {
   if (当前页码.value > 页数) 当前页码.value = 页数;
@@ -224,8 +550,7 @@ function 关联商机(row: 阶段9记录 | null): 阶段9记录[] {
 }
 
 /** 历史迁移订单可能没有报备标识，此时才回退到客户名称匹配，避免同名客户串单。 */
-const 关联订单 = computed(() => {
-  const row = 当前客户.value;
+function 匹配客户订单列表(row: 阶段9记录 | null): 阶段9记录[] {
   if (!row) return [];
   const 客户名 = 字段(row, "customer", "customerName") || row.客户名称 || row.标题;
   return 订单列表.value.filter((订单) => {
@@ -234,7 +559,9 @@ const 关联订单 = computed(() => {
     const 订单客户 = 字段(订单, "customer", "customerName") || 订单.客户名称;
     return Boolean(客户名 && 订单客户 && 订单客户 === 客户名);
   });
-});
+}
+
+const 关联订单 = computed(() => 匹配客户订单列表(当前客户.value));
 
 const 有效订单 = computed(() =>
   关联订单.value.filter((订单) => 文本(订单.状态, 字段(订单, "status")) !== "cancelled"),
@@ -402,7 +729,11 @@ const 摘要最新跟进 = computed(() => {
 
 /** 关联商机统一展示中文阶段名，避免把 registered / contacted 这类后端状态码直接给用户看。 */
 function 商机阶段名称(商机: 阶段9记录): string {
-  return 商机阶段文案(映射商机阶段(字段(商机, "stage", "stageCode"), 商机.状态, 商机.状态名称));
+  return 商机阶段展示文案(
+    客户商机阶段键(商机),
+    字段(商机, "rawStageName", "raw_stage_name", "stageName"),
+    商机.状态名称,
+  );
 }
 
 /** 审批人和审批时间由服务端在报备状态流转时写入，历史数据兼容 approved/reviewed 两套键。 */
@@ -515,7 +846,7 @@ const 生命周期阶段序号 = computed(() => {
 const 生命周期阶段名 = computed(() => 生命周期步骤.value[生命周期阶段序号.value] || "客户报备");
 
 const 指标 = computed<指标项[]>(() => {
-  const 列表 = 客户列表.value;
+  const 列表 = 过滤后列表.value;
   const 总数 = 列表.length;
   const 待审核 = 列表.filter((row) => row.状态 === "pending").length;
   const 保护期内 = 列表.filter((row) => (距今天数(row) ?? -1) > 0).length;
@@ -539,7 +870,7 @@ const 指标 = computed<指标项[]>(() => {
     });
   }).length;
   return [
-    { label: "客户总数", value: String(总数), unit: "家", note: "当前数据范围内客户报备总数" },
+    { label: "客户总数", value: String(总数), unit: "家", note: "当前筛选结果内客户报备总数" },
     { label: "待审核报备", value: String(待审核), unit: "家", note: "状态为待审核的报备" },
     { label: "保护期内", value: String(保护期内), unit: "家", note: "保护期到期日晚于今天" },
     { label: "30 天内到期", value: String(即将到期), unit: "家", note: "需要提醒续报的客户" },
@@ -548,7 +879,14 @@ const 指标 = computed<指标项[]>(() => {
   ];
 });
 
-onMounted(() => void 加载());
+onMounted(() => {
+  注册当前列表导出(导出客户当前列表);
+  void 加载();
+});
+
+onBeforeUnmount(() => {
+  注销当前列表导出(导出客户当前列表);
+});
 
 async function 加载() {
   加载中.value = true;
@@ -584,6 +922,29 @@ function 切换页码(页码: number) {
   当前页码.value = Math.min(总页数.value, Math.max(1, 页码));
 }
 
+function 打开删除(记录?: 阶段9记录 | null) {
+  if (!可删除业务.value || !记录) return;
+  删除目标.value = 记录;
+  删除弹窗可见.value = true;
+}
+
+async function 确认删除(原因: string, 物理删除 = false) {
+  const 记录 = 删除目标.value;
+  if (!记录 || 删除提交中.value) return;
+  删除提交中.value = true;
+  try {
+    const 结果 = await 删除客户(记录.id, 原因, 物理删除);
+    ElMessage.success(结果.提示);
+    删除弹窗可见.value = false;
+    删除目标.value = null;
+    if (结果.操作模式 === "direct" || 结果.操作模式 === "physical") await 加载();
+  } catch (异常) {
+    ElMessage.error(异常 instanceof Error ? 异常.message : "客户删除失败。");
+  } finally {
+    删除提交中.value = false;
+  }
+}
+
 /** 质保保存后重新读取订单列表，确保日期、剩余天数和预警样式一次刷新。 */
 async function 加载订单列表(): Promise<{ 数据: 阶段9记录[]; 总数: number }> {
   try {
@@ -602,7 +963,7 @@ function 应用审核结果(记录: 阶段9记录) {
   if (位置 >= 0) 客户列表.value.splice(位置, 1, 记录);
 }
 
-function 打开报备商机(row: 阶段9记录) {
+async function 打开报备商机(row: 阶段9记录) {
   报备商机客户.value = row;
   报备商机表单.商机名称 = "";
   报备商机表单.阶段 = 商机七阶段[0]?.提交阶段 || "registered";
@@ -612,6 +973,24 @@ function 打开报备商机(row: 阶段9记录) {
   报备商机表单.预计金额 = "";
   报备商机表单.预计签约时间 = "";
   报备商机表单.首次跟进 = "";
+  报备商机表单.区管销售 = "";
+  try {
+    const 候选 = await 查询商机归属候选({ registrationId: row.id });
+    报备商机归属候选.value = 候选;
+    if (候选.regionManagers.length === 1) {
+      报备商机表单.区管销售 = 候选.regionManagers[0]?.userId || "";
+    }
+  } catch (错误) {
+    报备商机归属候选.value = {
+      regionId: "",
+      regionName: "",
+      regionManagers: [],
+      primaryPartners: [],
+      secondaryPartners: [],
+    };
+    ElMessage.error(错误 instanceof Error ? 错误.message : "区管销售候选加载失败。");
+    return;
+  }
   报备商机可见.value = true;
 }
 
@@ -640,6 +1019,10 @@ async function 保存报备商机() {
     ElMessage.warning("请选择商机阶段。");
     return;
   }
+  if (!报备商机表单.区管销售) {
+    ElMessage.warning("请选择区管销售。");
+    return;
+  }
   if (报备商机表单.业务类型 === "maintenance" && !报备商机表单.关联产品订单.length) {
     ElMessage.warning("维保商机必须关联至少一个同客户的产品订单。");
     return;
@@ -656,6 +1039,7 @@ async function 保存报备商机() {
         报备商机表单.业务类型 === "maintenance" ? 报备商机表单.关联产品订单 : [],
       expectedClose: 报备商机表单.预计签约时间,
       endpoints: Number(报备商机表单.端点数量) || 0,
+      assignedRegionManagerUserId: 报备商机表单.区管销售,
       ...(报备商机表单.首次跟进.trim() ? { notes: 报备商机表单.首次跟进.trim() } : {}),
     });
     商机列表.value.unshift(创建后);
@@ -666,23 +1050,6 @@ async function 保存报备商机() {
     ElMessage.error(错误 instanceof Error ? 错误.message : "商机报备失败。");
   } finally {
     报备商机提交中.value = false;
-  }
-}
-
-async function 打开转移负责人() {
-  if (!当前客户.value) return;
-  转移表单.ownerUserId = "";
-  转移表单.changeReason = "客户负责人转移";
-  转移弹窗.value = true;
-  if (!转移用户列表.value.length) {
-    try {
-      const 结果 = await 读取用户列表();
-      转移用户列表.value = (结果.数据 || []).filter(
-        (用户) => String(用户.status || 用户.statusCode || "active") === "active",
-      );
-    } catch (异常) {
-      ElMessage.error(异常 instanceof Error ? 异常.message : "读取用户列表失败。");
-    }
   }
 }
 
@@ -764,6 +1131,114 @@ async function 保存客户档案() {
     ElMessage.error(错误 instanceof Error ? 错误.message : "客户档案保存失败。");
   } finally {
     档案提交中.value = false;
+  }
+}
+
+async function 加载指派成员(保留负责人 = "") {
+  const 请求序号 = ++指派成员请求序号;
+  const 渠道编号 = 指派最终渠道.value;
+  if (!渠道编号) {
+    指派成员候选.value = [];
+    指派归属表单.销售负责人 = "";
+    return;
+  }
+  try {
+    const 成员 = await 查询渠道成员(渠道编号);
+    if (请求序号 !== 指派成员请求序号) return;
+    指派成员候选.value = 成员.filter((项) => 项.status === "active");
+    const 命中成员 = 指派成员候选.value.find((项) =>
+      [项.id, 项.accountUserId, 项.partnerMemberId, 项.username].includes(保留负责人),
+    );
+    if (!命中成员) {
+      指派归属表单.销售负责人 = "";
+    } else {
+      指派归属表单.销售负责人 = 命中成员.id;
+    }
+  } catch (错误) {
+    if (请求序号 !== 指派成员请求序号) return;
+    指派成员候选.value = [];
+    指派归属表单.销售负责人 = "";
+    ElMessage.error(错误 instanceof Error ? 错误.message : "渠道销售负责人加载失败。");
+  }
+}
+
+async function 打开指派归属() {
+  const 客户 = 当前客户.value;
+  if (!客户 || !可指派客户归属.value) return;
+  指派归属客户.value = 客户;
+  指派归属表单.一级渠道 = "";
+  指派归属表单.二级渠道 = "";
+  指派归属表单.销售负责人 = "";
+  指派归属表单.变更原因 = "客户渠道与销售负责人指派";
+  指派成员候选.value = [];
+  try {
+    const 候选 = await 查询商机归属候选({ registrationId: 客户.id });
+    指派归属候选.value = 候选;
+    const 当前渠道编号 = 字段(客户, "partnerId", "assignedPartnerId");
+    const 当前一级 = 候选.primaryPartners.find(
+      (渠道) => 渠道.partnerUuid === 当前渠道编号 || 渠道.partnerId === 当前渠道编号,
+    );
+    const 当前二级 = 候选.secondaryPartners.find(
+      (渠道) => 渠道.partnerUuid === 当前渠道编号 || 渠道.partnerId === 当前渠道编号,
+    );
+    if (当前一级) {
+      指派归属表单.一级渠道 = 当前一级.partnerUuid;
+    } else if (当前二级) {
+      指派归属表单.一级渠道 =
+        候选.primaryPartners.find(
+          (渠道) =>
+            渠道.partnerUuid === 当前二级.parentPartnerUuid ||
+            渠道.partnerId === 当前二级.parentPartnerId,
+        )?.partnerUuid || "";
+      指派归属表单.二级渠道 = 当前二级.partnerUuid;
+    }
+    await 加载指派成员(字段(客户, "ownerUserId", "assignedStaffId", "assignedStaffUserId"));
+    指派归属可见.value = true;
+  } catch (错误) {
+    ElMessage.error(错误 instanceof Error ? 错误.message : "客户归属候选加载失败。");
+  }
+}
+
+function 关闭指派归属() {
+  if (指派归属提交中.value) return;
+  指派归属可见.value = false;
+  指派归属客户.value = null;
+  指派成员候选.value = [];
+  ++指派成员请求序号;
+}
+
+async function 保存指派归属() {
+  const 客户 = 指派归属客户.value;
+  const 渠道编号 = 指派最终渠道.value;
+  if (!客户 || 指派归属提交中.value) return;
+  if (!指派归属表单.一级渠道) {
+    ElMessage.warning("请选择渠道商。");
+    return;
+  }
+  if (!渠道编号) {
+    ElMessage.warning("请选择有效渠道商。");
+    return;
+  }
+  if (!指派归属表单.销售负责人) {
+    ElMessage.warning("请选择该渠道下的销售负责人。");
+    return;
+  }
+  指派归属提交中.value = true;
+  try {
+    const 更新后 = await 更新报备资料(客户.id, {
+      partnerId: 渠道编号,
+      ownerUserId: 指派归属表单.销售负责人,
+      changeReason: 指派归属表单.变更原因.trim() || "客户渠道与销售负责人指派",
+    });
+    const 位置 = 客户列表.value.findIndex((项) => 项.id === 更新后.id);
+    if (位置 >= 0) 客户列表.value.splice(位置, 1, 更新后);
+    指派归属可见.value = false;
+    指派归属客户.value = null;
+    ElMessage.success("客户渠道与销售负责人已指派，审核状态未变更。");
+  } catch (错误) {
+    ElMessage.error(错误 instanceof Error ? 错误.message : "客户归属指派失败。");
+  } finally {
+    指派归属提交中.value = false;
   }
 }
 
@@ -867,38 +1342,40 @@ async function 保存订单质保() {
 </script>
 
 <template>
-  <div class="vui war-artboard 客户管理页">
+  <div class="vui war-artboard 客户管理页 含快捷筛选">
     <WarKpis :items="指标" :加载中="加载中" />
+    <WarQuickFilter
+      v-model:搜索词="搜索词"
+      搜索占位="搜索客户名称、信用代码或负责人"
+      :组="快捷筛选组"
+      :值="快捷筛选值"
+      说明="客户阶段按报备状态与关联商机/订单推导；当前系统无独立客户跟进状态字段。"
+      :页签="标签列表"
+      :当前页签="当前标签"
+      @更新="处理快捷筛选更新"
+      @重置="重置快捷筛选"
+      @切换页签="当前标签 = $event"
+    >
+      <template #工具>
+        <label class="快捷排序">
+          <span>排序方式</span>
+          <select v-model="选中排序">
+            <option v-for="选项 in 排序选项" :key="选项" :value="选项">{{ 选项 }}</option>
+          </select>
+        </label>
+      </template>
+    </WarQuickFilter>
 
     <WarLayout
-      v-model="搜索词"
+      仅列表
       list-title="客户列表"
       :list-count="String(过滤后列表.length)"
-      search-placeholder="搜索客户名称、信用代码或负责人"
-      :tabs="标签列表"
-      :active-tab="当前标签"
       :步骤="生命周期步骤"
       :当前步骤="生命周期阶段序号"
       流程标题="客户全生命周期"
       :流程说明="`当前阶段：${生命周期阶段名}`"
       :动态="动态"
-      :区域列表="区域选项"
-      :选中区域="选中区域"
-      :排序选项="排序选项"
-      :选中排序="选中排序"
-      @update:选中区域="选中区域 = $event"
-      @update:选中排序="选中排序 = $event"
-      @切换标签="当前标签 = $event"
     >
-      <template #list-tools>
-        <RouterLink
-          v-if="可批量导入客户"
-          class="客户批量导入按钮"
-          :to="`${外壳前缀}/registration/import`"
-        >
-          批量导入客户
-        </RouterLink>
-      </template>
       <template #list>
         <div v-if="加载中" class="war-empty">正在加载客户数据…</div>
         <div v-else-if="错误" class="war-empty">{{ 错误 }}</div>
@@ -933,6 +1410,7 @@ async function 保存订单质保() {
               hot: (距今天数(row) ?? 999) <= 30,
             },
             { text: `关联商机 ${关联商机(row).length} 个` },
+            { text: `内部CRM：${内部Crm同步文本(row)}`, hot: false },
             ...(row.状态 === 'rejected'
               ? [
                   {
@@ -943,7 +1421,9 @@ async function 保存订单质保() {
               : []),
           ]"
           :active="当前客户?.id === row.id"
+          :actions="可删除业务 ? [{ text: 删除直接执行 ? '删除' : '申请删除' }] : []"
           @选择="选中编号 = row.id"
+          @动作="打开删除(row)"
         />
         <div v-if="!加载中 && !错误 && !过滤后列表.length" class="war-empty">
           当前筛选条件下没有客户记录。
@@ -981,10 +1461,18 @@ async function 保存订单质保() {
               @更新="应用审核结果"
               @报备商机="打开报备商机"
             />
-            <button v-if="是超管" type="button" class="button" @click="打开转移负责人">
-              转移负责人
+            <button v-if="可指派客户归属" type="button" class="button" @click="打开指派归属">
+              指派渠道与负责人
             </button>
             <button type="button" class="button" @click="打开编辑档案">编辑客户档案</button>
+            <button
+              v-if="可删除业务"
+              type="button"
+              class="button danger"
+              @click="打开删除(当前客户)"
+            >
+              {{ 删除直接执行 ? "删除客户" : "申请删除客户" }}
+            </button>
           </div>
         </div>
       </template>
@@ -1039,6 +1527,26 @@ async function 保存订单质保() {
                   <div class="info-item">
                     <span>审核状态</span>
                     <strong>{{ 客户状态文本(当前客户.状态, 当前客户.状态名称) }}</strong>
+                  </div>
+                  <div class="info-item">
+                    <span>内部 CRM 同步</span>
+                    <strong>{{ 内部Crm同步文本(当前客户) }}</strong>
+                  </div>
+                  <div class="info-item">
+                    <span>内部 CRM 编号</span>
+                    <strong>{{ 文本(内部Crm同步(当前客户).externalId, "—") }}</strong>
+                  </div>
+                  <div class="info-item">
+                    <span>内部 CRM 同步时间</span>
+                    <strong>{{ 内部Crm同步时间(当前客户) }}</strong>
+                  </div>
+                  <div class="info-item">
+                    <span>内部 CRM 默认值</span>
+                    <strong>{{ 内部Crm默认值文本(当前客户) }}</strong>
+                  </div>
+                  <div v-if="文本(内部Crm同步(当前客户).lastError)" class="info-item">
+                    <span>内部 CRM 失败原因</span>
+                    <strong>{{ 文本(内部Crm同步(当前客户).lastError) }}</strong>
                   </div>
                   <div class="info-item">
                     <span>质保状态</span>
@@ -1240,6 +1748,16 @@ async function 保存订单质保() {
       </template>
     </WarLayout>
 
+    <BusinessDeleteConfirmDialog
+      v-model="删除弹窗可见"
+      业务类型="客户"
+      :业务名称="文本或([删除目标?.客户名称, 删除目标?.标题], '未命名客户')"
+      :直接删除="删除直接执行"
+      :允许物理删除="是超管"
+      :提交中="删除提交中"
+      @确认="确认删除"
+    />
+
     <Teleport to="body">
       <div v-if="编辑档案可见" class="vui 业务摘要遮罩" @click.self="关闭编辑档案">
         <section
@@ -1308,6 +1826,116 @@ async function 保存订单质保() {
               </button>
               <button type="submit" class="业务摘要主要按钮" :disabled="档案提交中">
                 {{ 档案提交中 ? "保存中…" : "保存档案" }}
+              </button>
+            </footer>
+          </form>
+        </section>
+      </div>
+
+      <div v-if="指派归属可见" class="vui 业务摘要遮罩" @click.self="关闭指派归属">
+        <section
+          class="档案编辑弹窗 指派归属弹窗"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="指派客户归属标题"
+        >
+          <header>
+            <div>
+              <h2 id="指派客户归属标题">指派渠道与销售负责人</h2>
+              <p>
+                {{ 文本或([指派归属客户?.客户名称, 指派归属客户?.标题], "当前客户") }} ·
+                {{ 文本(指派归属客户?.区域, "未填写区域") }}。仅变更归属，不改变客户报备审核状态。
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="关闭指派客户归属"
+              :disabled="指派归属提交中"
+              @click="关闭指派归属"
+            >
+              ×
+            </button>
+          </header>
+          <form class="档案编辑表单" @submit.prevent="保存指派归属">
+            <fieldset :disabled="指派归属提交中">
+              <div class="指派归属提示 档案全宽">
+                <span>当前归属</span>
+                <strong>
+                  {{ 文本(指派归属客户?.渠道名称, "未归属渠道") }}／{{
+                    文本(指派归属客户?.负责人, "未指派负责人")
+                  }}
+                </strong>
+              </div>
+              <label>
+                <span>一级渠道商 *</span>
+                <select
+                  v-model="指派归属表单.一级渠道"
+                  @change="
+                    指派归属表单.二级渠道 = '';
+                    加载指派成员();
+                  "
+                >
+                  <option value="">请选择一级渠道商</option>
+                  <option
+                    v-for="渠道 in 指派归属候选.primaryPartners"
+                    :key="渠道.partnerUuid"
+                    :value="渠道.partnerUuid"
+                  >
+                    {{ 渠道.partnerName }}（{{ 渠道.regionName || "未设置区域" }}）
+                  </option>
+                </select>
+              </label>
+              <label>
+                <span>二级渠道商（可选）</span>
+                <select
+                  v-model="指派归属表单.二级渠道"
+                  :disabled="!指派归属表单.一级渠道 || !指派可选二级渠道.length"
+                  @change="加载指派成员()"
+                >
+                  <option value="">直接归属一级渠道商</option>
+                  <option
+                    v-for="渠道 in 指派可选二级渠道"
+                    :key="渠道.partnerUuid"
+                    :value="渠道.partnerUuid"
+                  >
+                    {{ 渠道.partnerName }}（二级分销）
+                  </option>
+                </select>
+              </label>
+              <label class="档案全宽">
+                <span>渠道销售负责人 *</span>
+                <select v-model="指派归属表单.销售负责人" :disabled="!指派最终渠道">
+                  <option value="">
+                    {{ 指派最终渠道 ? "请选择销售负责人" : "请先选择渠道商" }}
+                  </option>
+                  <option v-for="成员 in 指派成员候选" :key="成员.id" :value="成员.id">
+                    {{ 成员.name }}（{{ 成员.username }}）
+                  </option>
+                </select>
+                <small class="指派归属说明">
+                  更换渠道后需重新选择该渠道下的有效销售负责人；区管只能指派本区域渠道。
+                </small>
+              </label>
+              <label class="档案全宽">
+                <span>变更原因</span>
+                <input
+                  v-model="指派归属表单.变更原因"
+                  maxlength="200"
+                  placeholder="例如：区域调整后重新指派渠道"
+                />
+              </label>
+            </fieldset>
+            <footer>
+              <button
+                type="button"
+                class="业务摘要次要按钮"
+                :disabled="指派归属提交中"
+                @click="关闭指派归属"
+              >
+                取消
+              </button>
+              <button type="submit" class="业务摘要主要按钮" :disabled="指派归属提交中">
+                {{ 指派归属提交中 ? "保存中…" : "保存指派" }}
               </button>
             </footer>
           </form>
@@ -1386,6 +2014,19 @@ async function 保存订单质保() {
                   <select v-model="报备商机表单.业务类型">
                     <option v-for="类型 in 业务类型选项" :key="类型.代码" :value="类型.代码">
                       {{ 类型.名称 }}
+                    </option>
+                  </select>
+                </label>
+                <label>
+                  <span>区管销售 *</span>
+                  <select v-model="报备商机表单.区管销售">
+                    <option value="">请选择本区域区管销售</option>
+                    <option
+                      v-for="区管 in 报备商机归属候选.regionManagers"
+                      :key="区管.userId"
+                      :value="区管.userId"
+                    >
+                      {{ 区管.displayName }}（{{ 区管.username }}）
                     </option>
                   </select>
                 </label>
@@ -1790,28 +2431,6 @@ async function 保存订单质保() {
   position: static;
   inset: auto;
   height: auto;
-}
-
-.客户批量导入按钮 {
-  display: block;
-  margin-top: 8px;
-  padding: 7px 10px;
-  border: 1px solid #cbdcf0;
-  border-radius: 8px;
-  background: #f5faff;
-  color: #2d619b;
-  font: inherit;
-  font-size: 11px;
-  font-weight: 700;
-  text-align: center;
-  text-decoration: none;
-}
-
-.客户批量导入按钮:hover,
-.客户批量导入按钮:focus-visible {
-  border-color: #8db7ee;
-  background: #eaf4ff;
-  outline: none;
 }
 
 .客户管理页 :deep(.war-layout) {
@@ -2606,7 +3225,8 @@ async function 保存订单质保() {
   font-weight: 700;
 }
 
-.档案编辑表单 input {
+.档案编辑表单 input,
+.档案编辑表单 select {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
@@ -2622,9 +3242,42 @@ async function 保存订单质保() {
   outline: none;
 }
 
-.档案编辑表单 input:focus {
+.档案编辑表单 select:disabled {
+  color: #8a9aad;
+  background: #f5f8fb;
+  cursor: not-allowed;
+}
+
+.档案编辑表单 input:focus,
+.档案编辑表单 select:focus {
   border-color: #2f69ed;
   box-shadow: 0 0 0 3px rgba(47, 105, 237, 0.1);
+}
+
+.指派归属提示 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid #dce8f5;
+  border-radius: 8px;
+  color: #5f738b;
+  background: #f7fbff;
+  font-size: 11px;
+}
+
+.指派归属提示 strong {
+  color: #213a5c;
+  font-weight: 700;
+  text-align: right;
+}
+
+.指派归属说明 {
+  color: #75869a;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.55;
 }
 
 .档案全宽 {

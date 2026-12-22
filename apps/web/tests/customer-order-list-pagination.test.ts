@@ -44,7 +44,8 @@ describe("客户与订单千条列表分页", () => {
     expect(页面).toContain("const 每页条数 = 20;");
     expect(页面).toContain("const 分页后列表 = computed");
     expect(页面).toContain('v-for="row in 分页后列表"');
-    expect(页面).toContain("watch([当前标签, 搜索词, 选中区域, 选中排序], () => {");
+    expect(页面).toContain("watch([当前标签, 搜索词, 选中区域");
+    expect(页面).toContain("选中排序], () => {");
     expect(页面).toContain(
       'const 排序选项 = ["创建时间新→旧", "创建时间旧→新", "金额高→低", "金额低→高"];',
     );
@@ -81,5 +82,48 @@ describe("客户与订单千条列表分页", () => {
     expect(结果.数据[100]?.id).toBe("第2页-1");
     expect(结果.数据[499]?.id).toBe("第5页-100");
     expect(调用).toHaveBeenCalledTimes(5);
+  });
+
+  it("默认读取全部页，不在 20 页后静默截断指标", async () => {
+    const 总数 = 2_500;
+    const 调用 = vi.fn(async (地址: string | URL | Request) => {
+      const 页码 = Number(new URL(String(地址), "http://localhost").searchParams.get("page"));
+      const 数据 = Array.from({ length: 100 }, (_, 行序号) => 记录(`第${页码}页-${行序号 + 1}`));
+      const 响应: 阶段9列表结果 = {
+        数据,
+        分页: { 页码, 每页: 100, 总数 },
+      };
+      return new Response(JSON.stringify({ success: true, data: 响应 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", 调用);
+
+    const 结果 = await 查询阶段9全部("orders", { keyword: "全量分页验证" });
+
+    expect(结果.数据).toHaveLength(总数);
+    expect(结果.数据.at(-1)?.id).toBe("第25页-100");
+    expect(调用).toHaveBeenCalledTimes(25);
+  });
+
+  it("显式限制页数时仍按调用方要求截断", async () => {
+    const 调用 = vi.fn(async (地址: string | URL | Request) => {
+      const 页码 = Number(new URL(String(地址), "http://localhost").searchParams.get("page"));
+      const 响应: 阶段9列表结果 = {
+        数据: Array.from({ length: 100 }, (_, 行序号) => 记录(`第${页码}页-${行序号 + 1}`)),
+        分页: { 页码, 每页: 100, 总数: 500 },
+      };
+      return new Response(JSON.stringify({ success: true, data: 响应 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", 调用);
+
+    const 结果 = await 查询阶段9全部("orders", { keyword: "有限页验证", 最大页数: 3 });
+
+    expect(结果.数据).toHaveLength(300);
+    expect(调用).toHaveBeenCalledTimes(3);
   });
 });

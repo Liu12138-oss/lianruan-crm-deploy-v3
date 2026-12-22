@@ -183,6 +183,32 @@ export const 事件目录: 事件定义[] = [
     ],
   },
   {
+    code: "crm.lead.claim.pending",
+    label: "线索认领待审批",
+    categoryCode: "todo",
+    priorityCode: "strong",
+    variables: [
+      { name: "lead_name", label: "线索名称" },
+      { name: "customer_name", label: "客户名称" },
+      { name: "partner_name", label: "所属渠道" },
+      { name: "submitter_name", label: "申请人" },
+      { name: "business_no", label: "线索编号" },
+    ],
+  },
+  {
+    code: "crm.lead.claim.processed",
+    label: "线索认领审批结果",
+    categoryCode: "business",
+    priorityCode: "strong",
+    variables: [
+      { name: "lead_name", label: "线索名称" },
+      { name: "customer_name", label: "客户名称" },
+      { name: "business_no", label: "线索编号" },
+      { name: "claim_result", label: "审批结果" },
+      { name: "claim_reason", label: "审批意见" },
+    ],
+  },
+  {
     code: "iam.account.approval.pending",
     label: "员工账号待审核",
     categoryCode: "todo",

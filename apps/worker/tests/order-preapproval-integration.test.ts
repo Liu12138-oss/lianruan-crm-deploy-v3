@@ -174,13 +174,14 @@ describe("订单预审外部集成", () => {
       所属区域: "南区-湖南MBU",
       字段映射,
       采购订单附件: { fileId: "1308244418466054167", fileName: "报价单.pdf" },
-      报价单附件: { fileId: "1308244418466054168", fileName: "报价单.pdf" },
+      收益表附件: { fileId: "1308244418466054168", fileName: "收益表.pdf" },
     });
 
     expect(载荷).toContain('"fieldId":4742314795739512449');
     expect(载荷).toContain('"optionId":1308244418466054167');
     expect(载荷).toContain('"fieldId":1150265436892569601');
     expect(载荷).toContain('"optionId":1308244418466054168');
+    expect(载荷).toContain('"name":"收益表.pdf"');
     expect(载荷).toContain('"fieldId":"4742314689772812364","content":"LS-2026-0001"');
     expect(载荷).toContain('"fieldId":"4742314689772812365","content":"渠道商甲"');
     expect(载荷).toContain('"fieldId":"4742314689772812366","content":"客户乙"');
@@ -205,7 +206,7 @@ describe("订单预审外部集成", () => {
       字段映射,
       采购内容: "软件产品：\n1. 敏感内容识别模块，授权端点数：200 点，小计：¥54,000",
       采购订单附件: { fileId: "1308244418466054167", fileName: "报价单.pdf" },
-      报价单附件: { fileId: "1308244418466054168", fileName: "报价单.pdf" },
+      收益表附件: { fileId: "1308244418466054168", fileName: "报价单.pdf" },
     });
     expect(载荷).toContain("授权端点数：200 点");
     expect(载荷).not.toContain("详见采购订单上传处的报价单");
@@ -287,7 +288,7 @@ describe("订单预审外部集成", () => {
       所属区域: "南区-湖南MBU",
       字段映射,
       采购订单附件: { fileId: "1308244418466054167", fileName: "报价单.pdf" },
-      报价单附件: { fileId: "1308244418466054168", fileName: "报价单.pdf" },
+      收益表附件: { fileId: "1308244418466054168", fileName: "报价单.pdf" },
     });
 
     expect(流程编号).toBe("1308244418466054167");
@@ -322,7 +323,7 @@ describe("订单预审外部集成", () => {
         所属区域: "南区-湖南MBU",
         字段映射,
         采购订单附件: { fileId: "1308244418466054167", fileName: "报价单.pdf" },
-        报价单附件: { fileId: "1308244418466054168", fileName: "报价单.pdf" },
+        收益表附件: { fileId: "1308244418466054168", fileName: "报价单.pdf" },
       }),
     ).rejects.toMatchObject({
       code: "ETEAMS_CREATE_RESULT_UNCERTAIN",
@@ -354,7 +355,7 @@ describe("订单预审外部集成", () => {
         所属区域: "南区-湖南MBU",
         字段映射,
         采购订单附件: { fileId: "1308244418466054167", fileName: "报价单.pdf" },
-        报价单附件: { fileId: "1308244418466054168", fileName: "报价单.pdf" },
+        收益表附件: { fileId: "1308244418466054168", fileName: "报价单.pdf" },
       }),
     ).rejects.toMatchObject({
       code: "ETEAMS_1200306",

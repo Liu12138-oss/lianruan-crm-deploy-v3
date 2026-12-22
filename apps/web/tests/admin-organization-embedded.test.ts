@@ -65,7 +65,7 @@ describe("正式管理员页组织架构内嵌路由", () => {
   it("正式页面引用内嵌版本资源", async () => {
     const 页面文本 = await readFile(正式管理员页面地址, "utf8");
 
-    expect(页面文本).toContain('<script src="admin-app.js?v=168"></script>');
+    expect(页面文本).toContain('<script src="admin-app.js?v=170"></script>');
     expect(页面文本).toContain('<link rel="stylesheet" href="style.css?v=17" />');
     expect(页面文本).toContain('<script src="libs/xlsx.full.min.js"></script>');
   });
@@ -105,7 +105,7 @@ describe("正式管理员页组织架构内嵌路由", () => {
     const 脚本文本 = await readFile(正式管理员脚本地址, "utf8");
     const 组织组件文本 = 脚本文本.slice(
       脚本文本.indexOf("const OrganizationWorkspace ="),
-      脚本文本.indexOf("const router = createRouter"),
+      脚本文本.indexOf("const WebhookIntegration ="),
     );
     const 模板返回块 = 组织组件文本.slice(组织组件文本.lastIndexOf("    return {"));
 
@@ -206,6 +206,9 @@ it("组织架构统一维护账号：成员可编辑、可按组织新建用户�
   expect(脚本文本).toContain("打开任职编辑");
   expect(脚本文本).toContain("打开新建用户弹窗");
   expect(脚本文本).toContain("提交新建用户");
+  expect(脚本文本).toContain("新建用户区域分组");
+  expect(脚本文本).toContain("新建用户全部区域");
+  expect(脚本文本).toContain("请选择负责区域。");
   expect(脚本文本).toContain("检索账号（用户名/姓名）");
   expect(脚本文本).toContain("'/api/rbac/accounts'");
   expect(脚本文本).toContain("未找到匹配账号。");

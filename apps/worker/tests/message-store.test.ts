@@ -12,6 +12,7 @@ vi.mock("pg", () => ({
 
 import {
   查询报备待审批接收人,
+  查询订单当前审批人,
   查询账号审批当前接收人,
   消息消费存储,
 } from "../src/message-store.js";
@@ -51,6 +52,45 @@ describe("账号审批阶段接收人", () => {
     expect(语句).toContain("role.role_code = 'region_manager'");
     expect(语句).toContain("user_account.region_id = partner.region_id");
     expect(语句).toContain("role.role_code = 'superadmin'");
+  });
+});
+
+describe("订单审批接收人", () => {
+  it("区管确认节点优先只解析审批主档指定的区管销售", async () => {
+    const 查询 = vi.fn().mockResolvedValue({
+      rows: [{ user_id: "00000000-0000-4000-8000-000000000031" }],
+    });
+    const 客户端 = { query: 查询 } as unknown as Parameters<typeof 查询订单当前审批人>[0];
+
+    await expect(
+      查询订单当前审批人(客户端, "00000000-0000-4000-8000-000000000032"),
+    ).resolves.toEqual(["00000000-0000-4000-8000-000000000031"]);
+
+    const 语句 = String(查询.mock.calls[0]?.[0] || "");
+    expect(语句).toContain("approval.assignee_user_id");
+    expect(语句).toContain("user_account.id = approval.assignee_user_id");
+    expect(语句).toContain("approval.assignee_user_id IS NULL");
+    expect(语句).toContain("approval.status_code = 'pending'");
+    expect(查询.mock.calls[0]?.[1]).toEqual(["00000000-0000-4000-8000-000000000032", null]);
+  });
+
+  it("事件携带审批步骤时按事件本身回查审批记录，不串到后续待办节点", async () => {
+    const 查询 = vi.fn().mockResolvedValue({
+      rows: [{ user_id: "00000000-0000-4000-8000-000000000041" }],
+    });
+    const 客户端 = { query: 查询 } as unknown as Parameters<typeof 查询订单当前审批人>[0];
+
+    await expect(
+      查询订单当前审批人(客户端, "00000000-0000-4000-8000-000000000032", "primary_confirm"),
+    ).resolves.toEqual(["00000000-0000-4000-8000-000000000041"]);
+
+    const 语句 = String(查询.mock.calls[0]?.[0] || "");
+    expect(语句).toContain("approval.extra_json->>'step' = $2::text");
+    expect(语句).toContain("$2::text IS NULL AND approval.status_code = 'pending'");
+    expect(查询.mock.calls[0]?.[1]).toEqual([
+      "00000000-0000-4000-8000-000000000032",
+      "primary_confirm",
+    ]);
   });
 });
 
@@ -169,6 +209,7 @@ describe("到期提醒规则扫描", () => {
         event_code: "crm.registration.approved",
         aggregate_type: "registration",
         aggregate_id: "00000000-0000-4000-8000-000000000301",
+        step: null,
       },
     ];
     const 连接 = { query: vi.fn().mockResolvedValue({ rows: 行集合 }) };
@@ -183,6 +224,7 @@ describe("到期提醒规则扫描", () => {
         eventCode: "crm.registration.approved",
         aggregateType: "registration",
         aggregateId: "00000000-0000-4000-8000-000000000301",
+        step: null,
       },
     ]);
 
@@ -190,6 +232,52 @@ describe("到期提醒规则扫描", () => {
     expect(领取语句).toContain("已领取 AS (");
     expect(领取语句).toContain("ORDER BY 候选.created_at, 候选.id");
     expect(参数).toEqual(["message.m1.in_app.v1", 10]);
+  });
+
+  it("领取订单审批事件时带出事件所属审批步骤", async () => {
+    const 连接 = {
+      query: vi.fn().mockResolvedValue({
+        rows: [
+          {
+            consumption_id: "00000000-0000-4000-8000-000000000111",
+            source_event_id: "00000000-0000-4000-8000-000000000211",
+            event_code: "crm.order.approval.pending",
+            aggregate_type: "order",
+            aggregate_id: "00000000-0000-4000-8000-000000000311",
+            step: "primary_confirm",
+          },
+        ],
+      }),
+    };
+    const 存储 = new 消息消费存储(创建测试配置()) as unknown as {
+      领取待消费事件(
+        client: typeof 连接,
+        批量: number,
+      ): Promise<
+        Array<{
+          consumptionId: string;
+          sourceEventId: string;
+          eventCode: string;
+          aggregateType: string;
+          aggregateId: string;
+          step: string | null;
+        }>
+      >;
+    };
+
+    await expect(存储.领取待消费事件(连接, 10)).resolves.toEqual([
+      {
+        consumptionId: "00000000-0000-4000-8000-000000000111",
+        sourceEventId: "00000000-0000-4000-8000-000000000211",
+        eventCode: "crm.order.approval.pending",
+        aggregateType: "order",
+        aggregateId: "00000000-0000-4000-8000-000000000311",
+        step: "primary_confirm",
+      },
+    ]);
+
+    const 领取语句 = String(连接.query.mock.calls[0]?.[0] || "");
+    expect(领取语句).toContain("outbox.payload_json->>'step' AS step");
   });
 
   it("外部投递回写为 JSON 参数声明明确类型，避免 PostgreSQL 无法推断类型", async () => {

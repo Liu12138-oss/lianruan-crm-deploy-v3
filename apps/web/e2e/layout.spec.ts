@@ -606,6 +606,60 @@ async function 模拟已登录(page: Page) {
       body: JSON.stringify(测试用户),
     });
   });
+  await page.route("**/api/messages/notifications?**", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        success: true,
+        data: { items: [], nextCursor: null },
+        meta: 测试用户.meta,
+      }),
+    });
+  });
+  await page.route("**/api/messages/platform/deliveries?**", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ success: true, data: [], meta: 测试用户.meta }),
+    });
+  });
+  await page.route("**/api/opportunities/assignment-options**", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        success: true,
+        data: {
+          regionId: "",
+          regionName: "",
+          regionManagers: [],
+          primaryPartners: [],
+          secondaryPartners: [],
+        },
+        meta: 测试用户.meta,
+      }),
+    });
+  });
+  await page.route("**/api/quotes/workload-preview", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        success: true,
+        data: {
+          endpoints: 1,
+          productIds: [],
+          hardwareIds: [],
+          items: [],
+          total: 0,
+          workloadDays: 0,
+          workloadSummary: "",
+        },
+        meta: 测试用户.meta,
+      }),
+    });
+  });
   await page.route("**/api/stage9/overview", async (route) => {
     await route.fulfill({
       status: 200,
@@ -697,10 +751,14 @@ async function 模拟已登录(page: Page) {
   });
 }
 
-test("三种业务布局测试路由可以访问", async ({ page }) => {
+test("三种业务布局测试路由可以访问", async ({ page }, 测试信息) => {
   await 模拟已登录(page);
   await page.goto("/");
-  await expect(page).toHaveURL(/\/admin$/);
+  const 预期入口 =
+    测试信息.project.name === "移动浏览器"
+      ? /\/admin-mobile\.html#\/admin\/home$/
+      : /\/admin\?view=dashboard$/;
+  await expect(page).toHaveURL(预期入口);
   for (const 路径 of ["/admin", "/partner", "/mobile"]) {
     await page.goto(路径);
     await expect(page.locator("main, section").first()).toBeVisible();
@@ -889,7 +947,7 @@ test("桌面工作台展示一级导航、我的待办、业务趋势和消息�
   await expect(page.getByRole("link", { name: "工作台" })).toBeVisible();
   await expect(page.getByRole("link", { name: "线索管理" })).toBeVisible();
   await page.locator(".v2-顶部图标").click();
-  await expect(page).toHaveURL(/\/admin\/notifications$/);
+  await expect(page).toHaveURL(/\/admin\?view=notifications$/);
   await expect(page.getByRole("heading", { name: "消息列表" })).toBeVisible();
 });
 
@@ -897,7 +955,7 @@ test("工作台我的待办遇到超长客户名称不会撑破左侧面板", as
   await 模拟已登录(page);
   const 超长名称 =
     "华东区超长客户名称用于验证待办卡片不会破坏页面布局并保持状态标签完整可见".repeat(4);
-  await page.route("**/api/stage9/registrations?**", async (route) => {
+  await page.route("**/api/stage9/approvals**", async (route) => {
     await route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -907,10 +965,17 @@ test("工作台我的待办遇到超长客户名称不会撑破左侧面板", as
           数据: [
             {
               ...测试列表.data.数据[0],
-              id: "REG-LONG-TITLE",
-              编号: "REG-LONG-TITLE",
+              id: "APPROVAL-LONG-TITLE",
+              编号: "APPROVAL-LONG-TITLE",
               标题: 超长名称,
               客户名称: 超长名称,
+              状态: "pending",
+              状态名称: "待审核",
+              原始数据: {
+                type: "registration",
+                targetId: "REG-LONG-TITLE",
+                targetName: 超长名称,
+              },
             },
           ],
           分页: { 页码: 1, 每页: 100, 总数: 1 },
@@ -998,6 +1063,31 @@ test("客户列表报备商机填写数字端点数量后可以正常提交", as
       }),
     });
   });
+  await page.route("**/api/opportunities/assignment-options**", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        success: true,
+        data: {
+          regionId: "REGION-HB",
+          regionName: "华北区",
+          regionManagers: [
+            {
+              userId: "RM-001",
+              username: "region_manager",
+              displayName: "华北区管销售",
+              regionId: "REGION-HB",
+              regionName: "华北区",
+            },
+          ],
+          primaryPartners: [],
+          secondaryPartners: [],
+        },
+        meta: 测试用户.meta,
+      }),
+    });
+  });
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/admin/registration");
@@ -1020,6 +1110,127 @@ test("客户列表报备商机填写数字端点数量后可以正常提交", as
 
 test("产品目录展示管理员子目录并支持大类、模块、功能三层下钻", async ({ page }) => {
   await 模拟已登录(page);
+  const 产品大类 = {
+    id: "CAT-END",
+    name: "终端安全",
+    code: "CAT-END",
+    type: "software",
+    icon: "🛡️",
+    sort: 1,
+    published: true,
+    desc: "联软终端安全产品线",
+  };
+  const 产品模块 = {
+    id: "MOD-END-01",
+    categoryId: "CAT-END",
+    name: "终端安全管理",
+    code: "MOD-END-01",
+    icon: "🖥️",
+    sort: 1,
+    published: true,
+    desc: "终端安全管理模块",
+  };
+  await page.route("**/api/v2/categories", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ success: true, data: [产品大类], meta: 测试用户.meta }),
+    });
+  });
+  await page.route("**/api/v2/modules", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ success: true, data: [产品模块], meta: 测试用户.meta }),
+    });
+  });
+  await page.route("**/api/v2/features", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        success: true,
+        data: [
+          {
+            id: "FEAT-END-01",
+            name: "终端安全管理",
+            productCode: "LEP-EPP-BASE",
+            moduleId: "MOD-END-01",
+            categoryId: "CAT-END",
+            priceType: "fixed",
+            priceFixed: 300,
+            tiers: [],
+            unit: "端点",
+            published: true,
+            desc: "终端安全基础功能",
+          },
+        ],
+        meta: 测试用户.meta,
+      }),
+    });
+  });
+  await page.route("**/api/v2/hardware", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        success: true,
+        data: [
+          {
+            id: "HW-001",
+            name: "准入网关设备",
+            model: "UNACC-1100",
+            priceFixed: 12000,
+            unit: "台",
+            published: true,
+            desc: "硬件设备",
+          },
+        ],
+        meta: 测试用户.meta,
+      }),
+    });
+  });
+  await page.route("**/api/v2/packages", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        success: true,
+        data: [
+          {
+            id: "PKG-001",
+            name: "终端安全基础套餐",
+            code: "PKG-001",
+            priceFixed: 30000,
+            published: true,
+            desc: "精选产品组合",
+          },
+        ],
+        meta: 测试用户.meta,
+      }),
+    });
+  });
+  await page.route("**/api/org/regions", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        success: true,
+        data: {
+          items: [
+            {
+              id: "REGION-HB",
+              regionCode: "HB",
+              regionName: "华北区",
+              regionLevel: "region",
+              statusCode: "active",
+            },
+          ],
+        },
+        meta: 测试用户.meta,
+      }),
+    });
+  });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/partner/products");
 
@@ -1101,7 +1312,7 @@ test("管理端审核中心展示待审批与已审批分区", async ({ page }) 
   const 分区 = page.getByRole("tablist", { name: "审批分区" });
   await expect(分区.getByRole("tab", { name: /待审批/ })).toHaveAttribute("aria-selected", "true");
   await expect(分区.getByRole("tab", { name: /已审批/ })).toBeVisible();
-  for (const 分类 of ["全部", "客户报备", "渠道与账号", "报价", "订单"]) {
+  for (const 分类 of ["全部", "客户报备", "渠道与账号", "订单"]) {
     await expect(
       page.getByRole("button", { name: new RegExp(`^${分类}(?: \\d+)?$`) }),
     ).toBeVisible();
@@ -1143,6 +1354,35 @@ test("管理端工作量配置支持产品映射维护并展示工作量规则",
 });
 
 test("管理端侧栏直接展示消息中心和人天与工作量配置", async ({ page }) => {
+  await page.route("**/api/v2/auth/me", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        success: true,
+        user: 测试用户.data.pageSession.user,
+        token: 测试用户.data.pageSession.token,
+        meta: 测试用户.meta,
+      }),
+    });
+  });
+  await page.route(
+    /\/api\/v2\/(?:notifications|registrations|opportunities|quotes|orders)(?:\?.*)?$/,
+    async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ success: true, data: [], meta: 测试用户.meta }),
+      });
+    },
+  );
+  await page.route("**/api/messages/notifications/unread-count", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ success: true, data: { count: 0 }, meta: 测试用户.meta }),
+    });
+  });
   await 模拟已登录(page);
   await page.addInitScript((user) => {
     const token = user.data.pageSession.token;

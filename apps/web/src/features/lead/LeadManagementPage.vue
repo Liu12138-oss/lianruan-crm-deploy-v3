@@ -738,7 +738,7 @@ async function 导出结果() {
   border: 1px solid #d5e2f0;
   border-radius: 8px;
   background: #fff;
-  color: #4f6178;
+  color: #40536b;
   font: inherit;
   font-size: 11px;
   font-weight: 700;
@@ -787,7 +787,7 @@ async function 导出结果() {
 }
 .线索指标 span,
 .线索指标 small {
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
 }
 .线索指标 strong {
@@ -953,7 +953,7 @@ async function 导出结果() {
   white-space: nowrap;
 }
 .线索标题 small {
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
 }
 .金额 {
@@ -975,7 +975,7 @@ async function 导出结果() {
 }
 .线索状态.已忽略 {
   background: #f0f3f7;
-  color: #8391a5;
+  color: #5f6f84;
 }
 .行操作 {
   display: flex;
@@ -997,7 +997,7 @@ async function 导出结果() {
   display: grid;
   min-height: 180px;
   place-items: center;
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
 }
 .摘要面板 {
@@ -1043,7 +1043,7 @@ async function 导出结果() {
 }
 .摘要面板 dt,
 .线索详情 dt {
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
 }
 .摘要面板 dd,
@@ -1074,14 +1074,14 @@ async function 导出结果() {
   padding: 3px 7px;
   border-radius: 5px;
   background: #e9eef4;
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
   font-weight: 700;
 }
 .预留区 p,
 .预留详情 p {
   margin: 0;
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
   line-height: 1.65;
 }
@@ -1106,7 +1106,7 @@ async function 导出结果() {
   gap: 4px;
 }
 .来源面板头 span {
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
 }
 .来源分类说明 {
@@ -1154,7 +1154,7 @@ async function 导出结果() {
 .来源行 {
   min-height: 68px;
   border-top: 1px solid #edf2f7;
-  color: #4f6178;
+  color: #40536b;
   font-size: 11px;
 }
 .来源行 strong {
@@ -1207,7 +1207,7 @@ async function 导出结果() {
   border-bottom: 1px solid #e9f0f7;
 }
 .线索详情 header span {
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
 }
 .线索详情 h2 {
@@ -1245,7 +1245,7 @@ async function 导出结果() {
 }
 .详情布局 section p {
   margin: 0;
-  color: #4f6178;
+  color: #40536b;
   line-height: 1.75;
 }
 .详情布局 dl {

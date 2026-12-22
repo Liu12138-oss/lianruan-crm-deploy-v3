@@ -10,6 +10,16 @@ async function 读取(路径: string): Promise<string> {
 }
 
 describe("R39 工作台面板换位与渠道端产品目录可见性", () => {
+  it("工作台指标标题与指标卡独立占位，不覆盖待办和业务趋势面板", async () => {
+    const 画板样式 = await 读取("src/styles/war-artboard.css");
+    const 工作台 = await 读取("src/features/dashboard/DashboardPage.vue");
+
+    expect(画板样式).toMatch(
+      /\.vui\.war-artboard\.工作台页\s*\{[\s\S]*?grid-template-rows:\s*auto auto\s*!important;/,
+    );
+    expect(工作台).toMatch(/\.工作台指标头\s*\{[\s\S]*?margin:\s*0 20px;/);
+  });
+
   it("工作台我的待办在左侧，业务趋势在右侧", async () => {
     const 工作台 = await 读取("src/features/dashboard/DashboardPage.vue");
     const 待办位置 = 工作台.indexOf("<h2>{{ 待办标题 }}</h2>");

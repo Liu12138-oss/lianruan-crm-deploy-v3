@@ -27,7 +27,7 @@ function 渠道(原始数据: Record<string, unknown>): 阶段9记录 {
 }
 
 describe("渠道分销层级判断", () => {
-  it("历史一级渠道 partnerLevel 为 none 但存在有效下级时仍视为一级", () => {
+  it("partnerLevel 为 none 时即使存在下级和兼容字段也保持未分级", () => {
     const P175 = 渠道({
       id: "P175",
       name: "江苏汇鸿中天科技有限公司",
@@ -38,8 +38,8 @@ describe("渠道分销层级判断", () => {
       childPartnerIds: ["P062", "P063"],
     });
 
-    expect(读取渠道分销层级(P175)).toBe("primary");
-    expect(渠道可作一级上级(P175, "江苏区")).toBe(true);
+    expect(读取渠道分销层级(P175)).toBe("none");
+    expect(渠道可作一级上级(P175, "江苏区")).toBe(false);
   });
 
   it("停用、归档、跨区域和缺少下级关系记录不能被选为一级上级", () => {

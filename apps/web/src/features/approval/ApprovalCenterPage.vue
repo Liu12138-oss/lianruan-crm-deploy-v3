@@ -32,8 +32,11 @@ const 驳回原因 = ref("");
 
 const 类型定义 = [
   { 键: "registration", 短名: "客户报备", 全名: "客户报备" },
+  { 键: "opportunity_creation", 短名: "商机报备", 全名: "商机报备审批" },
   { 键: "partner", 短名: "渠道与账号", 全名: "渠道与账号" },
   { 键: "order", 短名: "订单", 全名: "订单审批" },
+  { 键: "lead_claim", 短名: "线索认领", 全名: "线索归属认领审批" },
+  { 键: "business_deletion", 短名: "业务删除", 全名: "业务删除审批" },
 ];
 
 function 原始(row: 阶段9记录 | null | undefined): Record<string, unknown> {
@@ -50,6 +53,9 @@ function 字段(row: 阶段9记录 | null | undefined, ...键列表: string[]): 
  * 客户报备类审批只有 `targetType`，账号类审批的 `type` 为 staff / partner_admin。
  */
 function 类型代码(row: 阶段9记录 | null | undefined): string {
+  if (字段(row, "approvalTypeCode") === "business_deletion") return "business_deletion";
+  if (字段(row, "approvalTypeCode") === "lead_claim") return "lead_claim";
+  if (字段(row, "approvalTypeCode") === "opportunity_creation") return "opportunity_creation";
   const 原始类型 = 字段(row, "type");
   const 代码 = 原始类型 || 字段(row, "targetType");
   if (代码 === "staff" || 代码 === "user" || 代码 === "partner_admin") return "partner";
@@ -58,6 +64,7 @@ function 类型代码(row: 阶段9记录 | null | undefined): string {
 
 function 类型文本(row: 阶段9记录 | null | undefined): string {
   const 代码 = 类型代码(row);
+  if (代码 === "business_deletion") return `${删除目标类型名称(row)}删除`;
   return 类型定义.find((项) => 项.键 === 代码)?.全名 || (代码 ? 代码 : "其他审批");
 }
 
@@ -135,7 +142,24 @@ function 时效(row: 阶段9记录): string {
  */
 function 审批说明(row: 阶段9记录 | null | undefined): string {
   return 清除富文本标签(
-    文本(字段(row, "reviewRemark", "reason", "remark", "审核意见"), "无审批说明。"),
+    文本(
+      ...(是业务删除审批(row) ? [字段(row, "deleteReason")] : []),
+      字段(row, "reviewRemark", "reason", "remark", "审核意见"),
+      "无审批说明。",
+    ),
+  );
+}
+
+function 是业务删除审批(row: 阶段9记录 | null | undefined): boolean {
+  return 字段(row, "approvalTypeCode") === "business_deletion";
+}
+
+function 删除目标类型名称(row: 阶段9记录 | null | undefined): string {
+  return (
+    { customer: "客户", opportunity: "商机", order: "订单", partner: "渠道商" }[
+      字段(row, "targetType")
+    ] ||
+    "业务数据"
   );
 }
 
@@ -220,10 +244,16 @@ function 处理路径(row: 阶段9记录 | null | undefined): string {
   if (!目标) return "/admin/admin-review";
   if (类型 === "order") return `/admin/order/${目标}/actions`;
   if (类型 === "registration") return `/admin/registration?selected=${encodeURIComponent(目标)}`;
+  if (类型 === "opportunity_creation") {
+    return `/admin/opportunity?selected=${encodeURIComponent(目标)}`;
+  }
+  if (类型 === "lead_claim") return `/admin/leads?selected=${encodeURIComponent(目标)}`;
   return "/admin/admin-review";
 }
 
 function 是渠道资质审批(row: 阶段9记录): boolean {
+  // 渠道商删除使用 target_type=partner，但它属于业务删除，不应混入渠道资质审核列表。
+  if (是业务删除审批(row)) return false;
   const 对象类型 = 字段(row, "targetType");
   const 记录类型 = 字段(row, "type");
   return (
@@ -242,6 +272,10 @@ function 是账号审批(row: 阶段9记录 | null | undefined): boolean {
   return (
     ["user", "staff", "account"].includes(对象类型) || ["staff", "partner_admin"].includes(记录类型)
   );
+}
+
+function 是线索认领审批(row: 阶段9记录 | null | undefined): boolean {
+  return 类型代码(row) === "lead_claim";
 }
 
 function 审批阶段(row: 阶段9记录 | null | undefined): string {
@@ -267,6 +301,11 @@ function 账号角色名称(row: 阶段9记录 | null | undefined): string {
 /** 账号审批按阶段控制操作人：区管初审不可由超管越级，超管终审不可由区管处理。 */
 function 可处理审批(row: 阶段9记录): boolean {
   if (当前分区.value !== "待审批") return false;
+  if (是业务删除审批(row)) return 是超级管理员(会话.user);
+  if (是线索认领审批(row)) return 是区域管理员(会话.user);
+  if (类型代码(row) === "opportunity_creation") {
+    return 是区域管理员(会话.user) || 是超级管理员(会话.user);
+  }
   if (是账号审批(row)) {
     if (审批阶段(row) === "region_review") return 是区域管理员(会话.user);
     return 是超级管理员(会话.user);
@@ -276,6 +315,8 @@ function 可处理审批(row: 阶段9记录): boolean {
 }
 
 function 审批按钮文案(row: 阶段9记录): string {
+  if (是业务删除审批(row)) return "通过删除";
+  if (是线索认领审批(row)) return "通过认领";
   if (!是账号审批(row)) return "通过";
   return 审批阶段(row) === "region_review" ? "区管初审通过" : "终审通过";
 }
@@ -356,6 +397,7 @@ const 指标 = computed<指标项[]>(() => {
       note: "状态为待处理的审批",
     },
     { label: "客户报备", value: String(计数("registration")), unit: "项", note: "客户报备审核" },
+    { label: "线索认领", value: String(计数("lead_claim")), unit: "项", note: "渠道认领线索" },
     { label: "渠道与账号", value: String(计数("partner")), unit: "项", note: "渠道与账号审批" },
     { label: "订单审批", value: String(计数("order")), unit: "项", note: "一级 / 区管 / 超管确认" },
     { label: "今日已完成", value: String(今日已完成), unit: "项", note: "今日审批通过数" },
@@ -520,7 +562,7 @@ async function 提交驳回() {
                     }}</span>
                     <span class="审批编号行">
                       <button type="button" class="link" @click.stop="切换展开(审批)">
-                        审批记录 {{ 审批记录编号(审批) }}
+                        查看审批详情
                       </button>
                       <button
                         v-if="业务目标编号(审批)"
@@ -549,7 +591,7 @@ async function 提交驳回() {
                         </button>
                       </template>
                       <button
-                        v-else-if="!是渠道类审批(审批)"
+                        v-else-if="!是渠道类审批(审批) && !是业务删除审批(审批)"
                         type="button"
                         class="link"
                         @click.stop="路由器.push(处理路径(审批))"
@@ -566,6 +608,76 @@ async function 提交驳回() {
                   <td colspan="7">
                     <div class="grid-2 审批详情网格">
                       <div>
+                        <div v-if="是业务删除审批(审批)" class="账号审批信息">
+                          <h3>删除信息</h3>
+                          <div class="info-grid">
+                            <div class="info-item">
+                              <span>删除对象</span>
+                              <strong>{{ 删除目标类型名称(审批) }}</strong>
+                            </div>
+                            <div class="info-item">
+                              <span>原业务状态</span>
+                              <strong>{{
+                                文本(字段(审批, "originalStatusName", "originalStatus"), "未记录")
+                              }}</strong>
+                            </div>
+                            <div class="info-item">
+                              <span>申请人</span>
+                              <strong>{{
+                                文本(字段(审批, "applicantName", "createdBy"), "未记录")
+                              }}</strong>
+                            </div>
+                            <div class="info-item">
+                              <span>申请时间</span>
+                              <strong>{{ 日期时间文本(审批.创建时间) }}</strong>
+                            </div>
+                            <div class="info-item 删除原因展示">
+                              <span>删除原因</span>
+                              <strong>{{ 文本(字段(审批, "deleteReason"), "未填写") }}</strong>
+                            </div>
+                          </div>
+                        </div>
+                        <div v-if="是线索认领审批(审批)" class="账号审批信息">
+                          <h3>线索认领信息</h3>
+                          <div class="info-grid">
+                            <div class="info-item">
+                              <span>线索名称</span>
+                              <strong>{{ 文本(字段(审批, "targetName"), 审批.标题, "未填写") }}</strong>
+                            </div>
+                            <div class="info-item">
+                              <span>线索编号</span>
+                              <strong>{{ 文本(字段(审批, "targetNo"), 业务目标编号(审批), "未填写") }}</strong>
+                            </div>
+                            <div class="info-item">
+                              <span>客户名称</span>
+                              <strong>{{ 文本(字段(审批, "customerName"), 审批.客户名称, "未填写") }}</strong>
+                            </div>
+                            <div class="info-item">
+                              <span>所属渠道</span>
+                              <strong>{{ 文本(字段(审批, "targetPartnerName"), 审批.渠道名称, "未填写") }}</strong>
+                            </div>
+                            <div class="info-item">
+                              <span>所属区域</span>
+                              <strong>{{ 文本(字段(审批, "region"), 审批.区域, "未填写") }}</strong>
+                            </div>
+                            <div class="info-item">
+                              <span>当前负责人</span>
+                              <strong>{{ 文本(字段(审批, "ownerUserName"), "暂无负责人") }}</strong>
+                            </div>
+                            <div class="info-item">
+                              <span>申请认领人</span>
+                              <strong>{{ 文本(字段(审批, "applicantName"), "未填写") }}</strong>
+                            </div>
+                            <div class="info-item">
+                              <span>申请时间</span>
+                              <strong>{{ 日期时间文本(审批.创建时间) }}</strong>
+                            </div>
+                            <div class="info-item">
+                              <span>审批状态</span>
+                              <strong>{{ 状态文本(审批) }}</strong>
+                            </div>
+                          </div>
+                        </div>
                         <div v-if="是账号审批(审批)" class="账号审批信息">
                           <h3>账号信息</h3>
                           <div class="info-grid">
@@ -613,9 +725,6 @@ async function 提交驳回() {
                             <span>审批步骤</span><strong>{{ 审批步骤(审批) }}</strong>
                           </div>
                           <div class="info-item">
-                            <span>审批记录编号</span><strong>{{ 审批记录编号(审批) }}</strong>
-                          </div>
-                          <div class="info-item">
                             <span>业务编号</span
                             ><strong>{{ 文本(业务目标编号(审批), "—") }}</strong>
                           </div>
@@ -636,6 +745,16 @@ async function 提交驳回() {
                           <div class="info-item">
                             <span>审批人</span>
                             <strong>{{ 最终审批人(审批) }}</strong>
+                          </div>
+                          <div
+                            v-if="
+                              状态代码(审批) === 'pending' &&
+                              Boolean(文本(字段(审批, 'assigneeName')))
+                            "
+                            class="info-item"
+                          >
+                            <span>指定审批人</span>
+                            <strong>{{ 文本(字段(审批, "assigneeName")) }}</strong>
                           </div>
                           <div class="info-item">
                             <span>审批时间</span>
@@ -676,6 +795,12 @@ async function 提交驳回() {
                         </p>
                         <p v-else-if="是渠道类审批(审批)" class="war-note">
                           渠道商与渠道账号可直接在本页通过或驳回；驳回时必须填写原因，处理结果会写入审批记录。
+                        </p>
+                        <p v-else-if="是业务删除审批(审批)" class="war-note">
+                          删除申请由超级管理员审批；通过后业务数据归档并从正常列表隐藏，驳回后业务数据保持不变。
+                        </p>
+                        <p v-else-if="是线索认领审批(审批)" class="war-note">
+                          线索认领必须由线索所属区域的区管审批；通过后申请人成为线索负责人，驳回原因会同步回渠道线索详情。
                         </p>
                         <p v-else class="war-note">
                           审批动作在业务页面完成：订单审批进入「订单处理」，客户报备审核进入「客户管理」。
@@ -888,6 +1013,15 @@ async function 提交驳回() {
   margin-top: 12px;
   padding-top: 12px;
   border-top: 1px dashed #d7e3f0;
+}
+
+.删除原因展示 {
+  grid-column: 1 / -1;
+}
+
+.删除原因展示 strong {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .审批历史 h4 {

@@ -49,6 +49,35 @@ describe("双报价与订单履约新界面", () => {
     expect(源码).not.toContain("默认进入套餐报价");
   });
 
+  it("已选套餐支持取消，切换到自定义报价时不保留套餐引用", async () => {
+    const 源码 = await 读取源码("src/features/quote/QuoteCreatePage.vue");
+
+    expect(源码).toContain("function 取消套餐()");
+    expect(源码).toContain('选中套餐.value = "";');
+    expect(源码).toContain("套餐取消按钮");
+    expect(源码).toContain("自定义报价不再携带套餐引用");
+  });
+
+  it("渠道端报价页复用管理员三栏结构，并隐藏明细单价和小计", async () => {
+    const 源码 = await 读取源码("src/features/quote/QuoteCreatePage.vue");
+
+    expect(源码).toContain('const 是渠道报价端 = computed(() => 外壳前缀.value === "/partner")');
+    expect(源码).toContain('<aside class="panel 报价大类栏 报价快速大类栏">');
+    expect(源码).not.toContain("渠道报价布局");
+    expect(源码).toContain('<div v-if="!是渠道报价端" class="报价V2金额">');
+    expect(源码).toContain('<div v-if="!是渠道报价端" class="报价V2总额行">');
+  });
+
+  it("已选套餐可通过卡片再次点击取消，产品大类文字允许换行且不横向滚动", async () => {
+    const 源码 = await 读取源码("src/features/quote/QuoteCreatePage.vue");
+
+    expect(源码).toContain("选中套餐 === 套餐.id ? 取消套餐() : 应用套餐(套餐.id)");
+    expect(源码).toContain('选中套餐 === 套餐.id ? "取消选择" : "选择"');
+    expect(源码).toContain("overflow-x: hidden;");
+    expect(源码).toContain("overflow-wrap: anywhere;");
+    expect(源码).toContain("white-space: normal;");
+  });
+
   it("新报价流程免审批，草稿与历史状态报价均可直接转订单", async () => {
     const [报价中心, 商机中心, 审核中心] = await Promise.all([
       读取源码("src/features/quote/QuoteCenterPage.vue"),

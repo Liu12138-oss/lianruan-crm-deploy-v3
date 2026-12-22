@@ -1,8 +1,17 @@
 import type { 应用环境 } from "@lianruan/shared";
 import { z } from "zod";
 
+import { 校验内部Crm凭据加密密钥 as 校验内部Crm密钥 } from "./internal-crm-secrets.js";
 import { 校验消息通道配置加密密钥 as 校验通道密钥 } from "./message-channel-secrets.js";
+import { 校验Webhook目标加密密钥 as 校验Webhook密钥 } from "./webhook-secrets.js";
 
+export {
+  type 内部Crm凭据密文,
+  加密内部Crm凭据密码,
+  校验内部Crm凭据加密密钥,
+  生成内部Crm凭据加密密钥,
+  解密内部Crm凭据密码,
+} from "./internal-crm-secrets.js";
 export {
   加密消息通道配置,
   校验消息通道配置加密密钥,
@@ -10,6 +19,13 @@ export {
   生成消息通道配置加密密钥,
   解密消息通道配置,
 } from "./message-channel-secrets.js";
+export {
+  type Webhook目标密文,
+  加密Webhook目标密钥,
+  校验Webhook目标加密密钥,
+  生成Webhook目标加密密钥,
+  解密Webhook目标密钥,
+} from "./webhook-secrets.js";
 
 const 环境结构 = z.object({
   APP_ENV: z.enum(["development", "test", "staging", "production"]).default("development"),
@@ -63,6 +79,26 @@ const 环境结构 = z.object({
   QUOTE_PROFIT_EVENT_CUTOVER_AT: z.string().datetime({ offset: true }).optional(),
   QUOTE_PROFIT_POLL_INTERVAL_MS: z.coerce.number().int().min(1_000).max(60_000).default(5_000),
   QUOTE_PROFIT_MAX_RETRIES: z.coerce.number().int().min(1).max(100).default(5),
+  INTERNAL_CRM_SYNC_ENABLED: z.enum(["true", "false"]).default("false"),
+  INTERNAL_CRM_DIRECTORY_SYNC_ENABLED: z.enum(["true", "false"]).default("false"),
+  INTERNAL_CRM_DIRECTORY_SYNC_INTERVAL_HOURS: z.coerce.number().int().min(1).max(168).default(6),
+  INTERNAL_CRM_BASE_URL: z.string().trim().optional(),
+  INTERNAL_CRM_USERNAME: z.string().trim().max(120).optional(),
+  INTERNAL_CRM_PASSWORD: z.string().max(256).optional(),
+  INTERNAL_CRM_CREDENTIAL_ENCRYPTION_KEY: z.string().trim().optional(),
+  INTERNAL_CRM_POLL_INTERVAL_MS: z.coerce.number().int().min(1_000).max(60_000).default(5_000),
+  INTERNAL_CRM_CLAIM_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(10),
+  INTERNAL_CRM_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(5_000).max(60_000).default(30_000),
+  INTERNAL_CRM_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(6),
+  WEBHOOK_WORKER_ENABLED: z.enum(["true", "false"]).default("false"),
+  WEBHOOK_TARGET_SECRET_ENCRYPTION_KEY: z.string().trim().optional(),
+  WEBHOOK_POLL_INTERVAL_MS: z.coerce.number().int().min(1_000).max(60_000).default(5_000),
+  WEBHOOK_CLAIM_BATCH_SIZE: z.coerce.number().int().min(1).max(500).default(50),
+  WEBHOOK_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(60_000).default(10_000),
+  WEBHOOK_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(6),
+  WEBHOOK_FAILURE_PAUSE_THRESHOLD: z.coerce.number().int().min(1).max(100).default(5),
+  WEBHOOK_ALLOWED_CIDRS: z.string().trim().default("10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"),
+  WEBHOOK_MAX_CONCURRENCY_PER_TARGET: z.coerce.number().int().min(1).max(20).default(3),
   MESSAGE_WORKER_ENABLED: z.enum(["true", "false"]).default("false"),
   MESSAGE_WORKER_ROLE: z.enum(["critical", "integration", "maintenance"]).default("critical"),
   MESSAGE_EVENT_CUTOVER_AT: z.string().datetime({ offset: true }).optional(),
@@ -181,6 +217,30 @@ export interface 应用配置 {
     pollIntervalMs: number;
     maxRetries: number;
   };
+  internalCrm: {
+    enabled: boolean;
+    directorySyncEnabled: boolean;
+    directorySyncIntervalHours: number;
+    baseUrl?: string;
+    username?: string;
+    password?: string;
+    credentialEncryptionKey?: string;
+    pollIntervalMs: number;
+    claimBatchSize: number;
+    requestTimeoutMs: number;
+    maxAttempts: number;
+  };
+  webhook: {
+    enabled: boolean;
+    targetSecretEncryptionKey?: string;
+    pollIntervalMs: number;
+    claimBatchSize: number;
+    requestTimeoutMs: number;
+    maxAttempts: number;
+    failurePauseThreshold: number;
+    allowedCidrs: string[];
+    maxConcurrencyPerTarget: number;
+  };
   message: {
     enabled: boolean;
     role: "critical" | "integration" | "maintenance";
@@ -268,11 +328,27 @@ export function 读取应用配置(env: NodeJS.ProcessEnv = process.env): 应用
   }
 
   const 原始 = 解析结果.data;
+  if (原始.INTERNAL_CRM_CREDENTIAL_ENCRYPTION_KEY) {
+    try {
+      校验内部Crm密钥(原始.INTERNAL_CRM_CREDENTIAL_ENCRYPTION_KEY);
+    } catch (error) {
+      throw new 配置错误([
+        error instanceof Error ? error.message : "内部 CRM 凭据加密密钥不合法。",
+      ]);
+    }
+  }
   if (原始.MESSAGE_CHANNEL_CONFIG_ENCRYPTION_KEY) {
     try {
       校验通道密钥(原始.MESSAGE_CHANNEL_CONFIG_ENCRYPTION_KEY);
     } catch (error) {
       throw new 配置错误([error instanceof Error ? error.message : "消息通道配置加密密钥不合法。"]);
+    }
+  }
+  if (原始.WEBHOOK_TARGET_SECRET_ENCRYPTION_KEY) {
+    try {
+      校验Webhook密钥(原始.WEBHOOK_TARGET_SECRET_ENCRYPTION_KEY);
+    } catch (error) {
+      throw new 配置错误([error instanceof Error ? error.message : "Webhook 目标加密密钥不合法。"]);
     }
   }
   const 问题 = 校验运行时配置(原始);
@@ -326,6 +402,8 @@ export function 读取应用配置(env: NodeJS.ProcessEnv = process.env): 应用
     },
     orderPreapproval: 构建订单预审配置(原始),
     quoteProfit: 构建收益核算配置(原始),
+    internalCrm: 构建内部Crm配置(原始),
+    webhook: 构建Webhook配置(原始),
     message: 构建消息配置(原始),
     health: {
       dependencyMode: 原始.HEALTH_DEPENDENCY_MODE,
@@ -381,6 +459,19 @@ function 校验运行时配置(原始: 已解析环境变量): string[] {
   }
   if (原始.QUOTE_PROFIT_WORKER_ENABLED === "true" && !原始.QUOTE_PROFIT_EVENT_CUTOVER_AT) {
     问题.push("启用报价收益任务进程时必须配置 QUOTE_PROFIT_EVENT_CUTOVER_AT");
+  }
+  if (
+    (原始.INTERNAL_CRM_SYNC_ENABLED === "true" ||
+      原始.INTERNAL_CRM_DIRECTORY_SYNC_ENABLED === "true") &&
+    !原始.INTERNAL_CRM_BASE_URL
+  ) {
+    问题.push("启用内部 CRM 同步任务时必须配置 INTERNAL_CRM_BASE_URL");
+  }
+  if (原始.INTERNAL_CRM_BASE_URL && !是内部Crm地址(原始.INTERNAL_CRM_BASE_URL)) {
+    问题.push("INTERNAL_CRM_BASE_URL 必须是合法的 HTTP 或 HTTPS 地址");
+  }
+  if (原始.WEBHOOK_WORKER_ENABLED === "true" && !原始.WEBHOOK_TARGET_SECRET_ENCRYPTION_KEY) {
+    问题.push("启用 Webhook 任务进程时必须配置 WEBHOOK_TARGET_SECRET_ENCRYPTION_KEY");
   }
   if (原始.MESSAGE_WECOM_GROUP_ENABLED === "true" && !原始.MESSAGE_WECOM_GROUP_WEBHOOK) {
     问题.push("启用企微群机器人时必须配置 MESSAGE_WECOM_GROUP_WEBHOOK");
@@ -477,6 +568,25 @@ function 构建消息配置(原始: 已解析环境变量): 应用配置["messag
   };
 }
 
+function 构建内部Crm配置(原始: 已解析环境变量): 应用配置["internalCrm"] {
+  const baseUrl = 原始.INTERNAL_CRM_BASE_URL?.replace(/\/+$/, "");
+  return {
+    enabled: 原始.INTERNAL_CRM_SYNC_ENABLED === "true",
+    directorySyncEnabled: 原始.INTERNAL_CRM_DIRECTORY_SYNC_ENABLED === "true",
+    directorySyncIntervalHours: 原始.INTERNAL_CRM_DIRECTORY_SYNC_INTERVAL_HOURS,
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(原始.INTERNAL_CRM_USERNAME ? { username: 原始.INTERNAL_CRM_USERNAME } : {}),
+    ...(原始.INTERNAL_CRM_PASSWORD ? { password: 原始.INTERNAL_CRM_PASSWORD } : {}),
+    ...(原始.INTERNAL_CRM_CREDENTIAL_ENCRYPTION_KEY
+      ? { credentialEncryptionKey: 原始.INTERNAL_CRM_CREDENTIAL_ENCRYPTION_KEY }
+      : {}),
+    pollIntervalMs: 原始.INTERNAL_CRM_POLL_INTERVAL_MS,
+    claimBatchSize: 原始.INTERNAL_CRM_CLAIM_BATCH_SIZE,
+    requestTimeoutMs: 原始.INTERNAL_CRM_REQUEST_TIMEOUT_MS,
+    maxAttempts: 原始.INTERNAL_CRM_MAX_ATTEMPTS,
+  };
+}
+
 function 构建订单预审配置(原始: 已解析环境变量): 应用配置["orderPreapproval"] {
   return {
     enabled: 原始.ORDER_PREAPPROVAL_WORKER_ENABLED === "true",
@@ -514,6 +624,24 @@ function 构建收益核算配置(原始: 已解析环境变量): 应用配置["
   };
 }
 
+function 构建Webhook配置(原始: 已解析环境变量): 应用配置["webhook"] {
+  return {
+    enabled: 原始.WEBHOOK_WORKER_ENABLED === "true",
+    ...(原始.WEBHOOK_TARGET_SECRET_ENCRYPTION_KEY
+      ? { targetSecretEncryptionKey: 原始.WEBHOOK_TARGET_SECRET_ENCRYPTION_KEY }
+      : {}),
+    pollIntervalMs: 原始.WEBHOOK_POLL_INTERVAL_MS,
+    claimBatchSize: 原始.WEBHOOK_CLAIM_BATCH_SIZE,
+    requestTimeoutMs: 原始.WEBHOOK_REQUEST_TIMEOUT_MS,
+    maxAttempts: 原始.WEBHOOK_MAX_ATTEMPTS,
+    failurePauseThreshold: 原始.WEBHOOK_FAILURE_PAUSE_THRESHOLD,
+    allowedCidrs: 原始.WEBHOOK_ALLOWED_CIDRS.split(",")
+      .map((项) => 项.trim())
+      .filter(Boolean),
+    maxConcurrencyPerTarget: 原始.WEBHOOK_MAX_CONCURRENCY_PER_TARGET,
+  };
+}
+
 export function 掩码敏感配置(config: 应用配置): 应用配置 {
   return {
     ...config,
@@ -532,6 +660,20 @@ export function 掩码敏感配置(config: 应用配置): 应用配置 {
         ...(config.orderPreapproval.eteams.appKey ? { appKey: "***已隐藏***" } : {}),
         ...(config.orderPreapproval.eteams.appSecret ? { appSecret: "***已隐藏***" } : {}),
       },
+    },
+    webhook: {
+      ...config.webhook,
+      ...(config.webhook.targetSecretEncryptionKey
+        ? { targetSecretEncryptionKey: "***已隐藏***" }
+        : {}),
+    },
+    internalCrm: {
+      ...config.internalCrm,
+      ...(config.internalCrm.username ? { username: "***已隐藏***" } : {}),
+      ...(config.internalCrm.password ? { password: "***已隐藏***" } : {}),
+      ...(config.internalCrm.credentialEncryptionKey
+        ? { credentialEncryptionKey: "***已隐藏***" }
+        : {}),
     },
     message: {
       ...config.message,
@@ -614,6 +756,17 @@ function 是安全短信网关地址(value: string): boolean {
 function 是安全HTTPS地址(value: string): boolean {
   try {
     return new URL(value).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function 是内部Crm地址(value: string): boolean {
+  try {
+    const 地址 = new URL(value);
+    return (
+      (地址.protocol === "http:" || 地址.protocol === "https:") && !地址.username && !地址.password
+    );
   } catch {
     return false;
   }

@@ -43,6 +43,22 @@ export function 金额文本(值: unknown): string {
   return `¥ ${数值.toLocaleString("zh-CN", { maximumFractionDigits: 2 })}`;
 }
 
+/** KPI 金额按量级自动展示，避免大额商机在指标卡中出现过长数字。 */
+export function 概览金额(值: unknown): { value: string; unit: string } {
+  const 数值 = Number(值);
+  const 安全数值 = Number.isFinite(数值) ? Math.max(0, 数值) : 0;
+  if (安全数值 >= 100_000_000) {
+    return { value: (安全数值 / 100_000_000).toFixed(2), unit: "亿元" };
+  }
+  if (安全数值 >= 10_000) {
+    return { value: (安全数值 / 10_000).toFixed(2), unit: "万元" };
+  }
+  return {
+    value: 安全数值.toLocaleString("zh-CN", { maximumFractionDigits: 2 }),
+    unit: "元",
+  };
+}
+
 export function 日期文本(值: unknown): string {
   const 原始 = 文本(值);
   if (!原始) return "—";

@@ -12,7 +12,7 @@ import { 文本 } from "../../shared/format/business-format.js";
 import {
   商机七阶段,
   商机终止状态,
-  商机阶段文案,
+  商机阶段展示文案,
   type 商机阶段键,
   映射商机阶段,
   查找商机阶段,
@@ -73,25 +73,26 @@ function 阶段提交值(键: 商机阶段键): string {
 const 当前阶段值 = computed(() => 阶段提交值(阶段键(props.商机)));
 const 阶段选项 = computed(() => {
   const 当前键 = 阶段键(props.商机);
-  if (当前键 === "won" || 当前键 === "lost" || 当前键 === "cancelled") return [];
-  const 当前序号 = 商机七阶段.findIndex((阶段) => 阶段.键 === 当前键);
-  const 下一阶段 = 商机七阶段[当前序号 + 1];
   return [
-    ...(下一阶段
-      ? [
-          {
-            值: 下一阶段.键 === "project_approval" ? "70" : 下一阶段.提交阶段,
-            文案: 下一阶段.名称,
-          },
-        ]
-      : []),
-    ...商机终止状态.map((状态) => ({ 值: 状态.键, 文案: 状态.名称 })),
+    ...商机七阶段
+      .filter((阶段) => 阶段.键 !== 当前键)
+      .map((阶段) => ({
+        值: 阶段.键 === "project_approval" ? "70" : 阶段.提交阶段,
+        文案: 阶段.名称,
+      })),
+    ...商机终止状态
+      .filter((状态) => 状态.键 !== 当前键)
+      .map((状态) => ({ 值: 状态.键, 文案: 状态.名称 })),
   ];
 });
 const 阶段已变更 = computed(() => Boolean(表单.目标阶段) && 表单.目标阶段 !== 当前阶段值.value);
 const 当前阶段名称 = computed(() => {
   const 键 = 阶段键(props.商机);
-  return 商机阶段文案(键) || 字段(props.商机, "rawStageName") || "未设置阶段";
+  return 商机阶段展示文案(
+    键,
+    字段(props.商机, "rawStageName", "raw_stage_name", "stageName"),
+    "未设置阶段",
+  );
 });
 
 function 重置表单() {
@@ -273,7 +274,7 @@ async function 提交() {
   </form>
 </template>
 
-<style scoped>
+<style>
 .opportunity-followup-form {
   display: grid;
   gap: 10px;
@@ -291,29 +292,29 @@ async function 提交() {
   background: #f7fbff;
 }
 
-.followup-form-head {
+.opportunity-followup-form .followup-form-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
 }
 
-.followup-form-head > div {
+.opportunity-followup-form .followup-form-head > div {
   display: grid;
   gap: 2px;
 }
 
-.followup-form-head strong {
+.opportunity-followup-form .followup-form-head strong {
   color: #1e3d68;
   font-size: 12px;
 }
 
-.followup-form-head span {
+.opportunity-followup-form .followup-form-head span {
   color: #70839a;
   font-size: 11px;
 }
 
-.text-button {
+.opportunity-followup-form .text-button {
   padding: 0;
   border: 0;
   background: transparent;
@@ -323,28 +324,28 @@ async function 提交() {
   cursor: pointer;
 }
 
-.followup-fields {
+.opportunity-followup-form .followup-fields {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px 10px;
 }
 
-.compact .followup-fields {
+.opportunity-followup-form.compact .followup-fields {
   grid-template-columns: minmax(0, 1fr);
 }
 
-.followup-fields label {
+.opportunity-followup-form .followup-fields label {
   display: grid;
   min-width: 0;
   gap: 4px;
 }
 
-.followup-fields label.full,
-.followup-fields .full {
+.opportunity-followup-form .followup-fields label.full,
+.opportunity-followup-form .followup-fields .full {
   grid-column: 1 / -1;
 }
 
-.followup-attachments {
+.opportunity-followup-form .followup-attachments {
   display: grid;
   gap: 5px;
   padding: 8px 10px;
@@ -353,26 +354,26 @@ async function 提交() {
   background: #fbfdff;
 }
 
-.followup-attachments-head {
+.opportunity-followup-form .followup-attachments-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
 
-.followup-attachments-head > span {
+.opportunity-followup-form .followup-attachments-head > span {
   color: #5d7087;
   font-size: 11px;
   font-weight: 700;
 }
 
-.followup-attachment-list {
+.opportunity-followup-form .followup-attachment-list {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-.followup-attachment-list > span {
+.opportunity-followup-form .followup-attachment-list > span {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -384,7 +385,7 @@ async function 提交() {
   font-size: 11px;
 }
 
-.followup-attachment-list button {
+.opportunity-followup-form .followup-attachment-list button {
   padding: 0;
   border: 0;
   background: transparent;
@@ -393,21 +394,21 @@ async function 提交() {
   cursor: pointer;
 }
 
-.followup-fields label > span {
+.opportunity-followup-form .followup-fields label > span {
   color: #5d7087;
   font-size: 11px;
   font-weight: 700;
 }
 
-.followup-hint {
+.opportunity-followup-form .followup-hint {
   color: #7a8ca2;
   font-size: 11px;
   line-height: 1.55;
 }
 
-.followup-fields select,
-.followup-fields input,
-.followup-fields textarea {
+.opportunity-followup-form .followup-fields select,
+.opportunity-followup-form .followup-fields input,
+.opportunity-followup-form .followup-fields textarea {
   width: 100%;
   min-width: 0;
   max-width: 100%;
@@ -420,20 +421,20 @@ async function 提交() {
   font-size: 11px;
 }
 
-.followup-fields textarea {
+.opportunity-followup-form .followup-fields textarea {
   min-height: 76px;
   resize: vertical;
   line-height: 1.6;
 }
 
-.followup-fields select:focus,
-.followup-fields input:focus,
-.followup-fields textarea:focus {
+.opportunity-followup-form .followup-fields select:focus,
+.opportunity-followup-form .followup-fields input:focus,
+.opportunity-followup-form .followup-fields textarea:focus {
   border-color: #8eb4f3;
   outline: 2px solid rgba(47, 105, 237, 0.1);
 }
 
-.followup-form-actions {
+.opportunity-followup-form .followup-form-actions {
   display: flex;
   justify-content: flex-end;
   gap: 8px;

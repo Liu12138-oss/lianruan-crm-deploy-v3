@@ -10,6 +10,7 @@ import {
   是否移动访问,
   选择登录后路径,
 } from "./entry-target.js";
+import { 解析固定模块内部地址 } from "./fixed-module-url.js";
 import {
   Iam平台单点登录路径,
   UniSdp平台单点登录路径,
@@ -31,6 +32,7 @@ interface 业务子路由 {
 }
 
 const 业务页面 = () => import("../pages/BusinessWorkspacePage.vue");
+const 情况感知启用 = import.meta.env.VITE_SITUATION_AWARENESS_ENABLED === "true";
 const 组织架构页面 = () => import("../pages/admin/platform-admin/OrganizationWorkspacePage.vue");
 const 客户管理页面 = () => import("../features/customer/CustomerManagementPage.vue");
 const 新建客户页面 = () => import("../features/customer/CustomerCreatePage.vue");
@@ -47,6 +49,9 @@ const 产品目录页面 = () => import("../features/product/ProductCatalogPage.
 const 审核中心页面 = () => import("../features/approval/ApprovalCenterPage.vue");
 const 账号管理页面 = () => import("../features/platform/AccountManagePage.vue");
 const 开放接口页面 = () => import("../features/platform/OpenApiPage.vue");
+const 业务事件外发页面 = () => import("../features/platform/WebhookIntegrationPage.vue");
+const MCP接入页面 = () => import("../features/platform/McpIntegrationPage.vue");
+const 内部Crm同步页面 = () => import("../features/platform/InternalCrmSyncPage.vue");
 const 审计日志页面 = () => import("../features/platform/AuditLogPage.vue");
 const 系统状态页面 = () => import("../features/platform/SystemStatusPage.vue");
 const 工作量配置页面 = () => import("../features/product/WorkloadConfigPage.vue");
@@ -55,12 +60,16 @@ const 消息中心作战页 = () => import("../features/message/MessageCenterWar
 const 价格规则作战页 = () => import("../features/product/PricingCenterPage.vue");
 const 线索管理页面 = () => import("../features/lead/LeadManagementPage.vue");
 const 线索中心页面 = () => import("../features/lead/LeadCenterPage.vue");
+const 线索表单页面 = () => import("../features/lead/LeadCreatePage.vue");
 const 渠道档案页面 = () => import("../features/channel/ChannelProfilePage.vue");
 const 渠道成员页面 = () => import("../features/channel/ChannelMembersPage.vue");
 const 订单处理页面 = () => import("../features/order/OrderActionCenterPage.vue");
 const 消息设置页面 = () => import("../features/message/MessageSettingsPage.vue");
 const 证书中心页面 = () => import("../features/certificate/CertificateCenterPage.vue");
-const 平台配置页面 = () => import("../features/platform/PlatformCenterPage.vue");
+const 证书报表页面 = () => import("../features/certificate/CertificateReportPage.vue");
+const 平台配置页面 = 情况感知启用
+  ? () => import("../features/situation-awareness/SituationAwarenessPage.vue")
+  : () => import("../features/platform/PlatformCenterPage.vue");
 const 数据导入导出页面 = () => import("../features/platform/DataImportExportCenterPage.vue");
 const 业务导入页面 = () => import("../features/import-export/BusinessImportPage.vue");
 
@@ -283,14 +292,23 @@ const 管理端入口: 业务子路由[] = [
   },
   {
     path: "platform-admin",
-    name: "平台管理中心",
-    标题: "平台管理中心",
-    描述: "组织架构、账号权限、OpenAPI、导入导出、审计和系统状态。",
+    name: "经营总揽",
+    标题: "经营总揽",
+    描述: "合作伙伴区域覆盖、四大区六阶段成长、商机与订单经营总览。",
     页面动作: "platform",
   },
 ];
 
 const 管理端专项路由: RouteRecordRaw[] = [
+  {
+    path: "",
+    redirect: (to) => {
+      const 固定入口 = 解析固定模块内部地址(to.path, to.query);
+      return 固定入口
+        ? { path: 固定入口.路径, query: 固定入口.查询, hash: to.hash, replace: true }
+        : { path: "/admin/dashboard", replace: true };
+    },
+  },
   {
     path: "dashboard",
     name: "工作台",
@@ -370,6 +388,45 @@ const 管理端专项路由: RouteRecordRaw[] = [
       工作区: "管理配置",
       标题: "开放接口",
       描述: "OpenAPI 客户端与密钥状态。",
+      需要登录: true,
+      页面动作: "list",
+      允许角色: ["superadmin"],
+    },
+  },
+  {
+    path: "webhook-integration",
+    name: "业务事件外发",
+    component: 业务事件外发页面,
+    meta: {
+      工作区: "管理配置",
+      标题: "业务事件外发",
+      描述: "客户、报备、商机和订单事件向第三方系统的多目标投递。",
+      需要登录: true,
+      页面动作: "list",
+      允许角色: ["superadmin"],
+    },
+  },
+  {
+    path: "mcp-integration",
+    name: "MCP接入",
+    component: MCP接入页面,
+    meta: {
+      工作区: "管理配置",
+      标题: "MCP 接入",
+      描述: "只读 MCP 服务、工具目录与调用审计摘要。",
+      需要登录: true,
+      页面动作: "list",
+      允许角色: ["superadmin"],
+    },
+  },
+  {
+    path: "internal-crm-sync",
+    name: "内部CRM同步",
+    component: 内部Crm同步页面,
+    meta: {
+      工作区: "管理配置",
+      标题: "内部 CRM 同步",
+      描述: "客户报备与商机审批通过后的内部 CRM 同步、区管映射和失败重试。",
       需要登录: true,
       页面动作: "list",
       允许角色: ["superadmin"],
@@ -593,9 +650,35 @@ const 管理端专项路由: RouteRecordRaw[] = [
     meta: {
       工作区: "线索管理",
       标题: "线索管理",
-      描述: "集中检索、筛选和查看外部招投标线索。",
+      描述: "集中检索、跟进、关闭、归档和转客户报备销售线索。",
       需要登录: true,
       页面动作: "list",
+      允许角色: ["superadmin", "region_manager"],
+    },
+  },
+  {
+    path: "leads/new",
+    name: "新建线索",
+    component: 线索表单页面,
+    meta: {
+      工作区: "线索管理",
+      标题: "新建线索",
+      描述: "手动登记普通销售、招投标和安全事件线索。",
+      需要登录: true,
+      页面动作: "create",
+      允许角色: ["superadmin", "region_manager"],
+    },
+  },
+  {
+    path: "leads/:id/edit",
+    name: "编辑线索",
+    component: 线索表单页面,
+    meta: {
+      工作区: "线索管理",
+      标题: "编辑线索",
+      描述: "维护线索资料、归属和需求信息。",
+      需要登录: true,
+      页面动作: "create",
       允许角色: ["superadmin", "region_manager"],
     },
   },
@@ -665,7 +748,20 @@ const 管理端专项路由: RouteRecordRaw[] = [
       描述: "证书模板、持证记录、到期风险和撤销管理。",
       需要登录: true,
       页面动作: "list",
-      允许角色: ["superadmin"],
+      允许角色: ["superadmin", "region_manager"],
+    },
+  },
+  {
+    path: "certification-report",
+    name: "证书报表",
+    component: 证书报表页面,
+    meta: {
+      工作区: "管理配置",
+      标题: "证书报表",
+      描述: "按区域、渠道商、分类和产品统计技术证书、售前售后能力与到期风险。",
+      需要登录: true,
+      页面动作: "list",
+      允许角色: ["superadmin", "region_manager"],
     },
   },
   {
@@ -735,15 +831,17 @@ const 管理端专项路由: RouteRecordRaw[] = [
   },
   {
     path: "platform-admin",
-    name: "管理配置",
+    name: 情况感知启用 ? "态势感知" : "经营总揽",
     component: 平台配置页面,
     meta: {
-      工作区: "管理配置",
-      标题: "管理配置",
-      描述: "组织、账号、审核、消息、产品、审计和开放接口配置。",
+      工作区: 情况感知启用 ? "态势感知" : "经营总揽",
+      标题: 情况感知启用 ? "态势感知" : "经营总揽",
+      描述: 情况感知启用
+        ? "超管查看全国、区管查看本人辖区的实时经营态势、风险和业务事件。"
+        : "超管查看全国、区管查看本人辖区的渠道覆盖与经营数据.",
       需要登录: true,
       页面动作: "list",
-      允许角色: ["superadmin"],
+      允许角色: ["superadmin", "region_manager"],
     },
   },
   {
@@ -860,6 +958,15 @@ const 渠道端入口: 业务子路由[] = [
 
 const 渠道端专项路由: RouteRecordRaw[] = [
   {
+    path: "",
+    redirect: (to) => {
+      const 固定入口 = 解析固定模块内部地址(to.path, to.query);
+      return 固定入口
+        ? { path: 固定入口.路径, query: 固定入口.查询, hash: to.hash, replace: true }
+        : { path: "/partner/dashboard", replace: true };
+    },
+  },
+  {
     path: "dashboard",
     name: "渠道工作台",
     component: 工作台页面,
@@ -869,6 +976,19 @@ const 渠道端专项路由: RouteRecordRaw[] = [
       描述: "本渠道客户、商机、报价、订单与待办汇总。",
       需要登录: true,
       页面动作: "list",
+    },
+  },
+  {
+    path: "leads",
+    name: "渠道线索查看",
+    component: 线索中心页面,
+    meta: {
+      工作区: "企业管理",
+      标题: "线索查看",
+      描述: "查看本渠道或明确分配给自己的销售线索。",
+      需要登录: true,
+      页面动作: "list",
+      允许角色: ["partner"],
     },
   },
   {
@@ -1247,7 +1367,7 @@ function 转换业务路由(item: 业务子路由): RouteRecordRaw {
     页面动作: item.页面动作 || "list",
   };
   if (
-    ["account-manage", "audit-logs", "openapi-integration", "platform-admin"].some((敏感路径) =>
+    ["account-manage", "audit-logs", "openapi-integration"].some((敏感路径) =>
       item.path.startsWith(敏感路径),
     )
   ) {

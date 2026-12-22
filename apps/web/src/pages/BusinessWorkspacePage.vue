@@ -51,7 +51,7 @@ import { 判断平台角色 } from "../shared/permission/role.js";
 import {
   商机七阶段,
   商机终止状态,
-  商机阶段文案,
+  商机阶段展示文案,
   商机阶段进度,
   type 商机阶段键 as 商机阶段代码,
   映射商机阶段,
@@ -1843,7 +1843,11 @@ function 商机阶段键(row: 阶段9记录): 商机阶段代码 {
 }
 
 function 商机阶段名称(row: 阶段9记录) {
-  return 商机阶段文案(商机阶段键(row)) || 状态名称(row);
+  return 商机阶段展示文案(
+    商机阶段键(row),
+    字段(row, "rawStageName", "raw_stage_name", "stageName"),
+    状态名称(row),
+  );
 }
 
 function 商机阶段点色(row: 阶段9记录) {
@@ -2390,7 +2394,7 @@ function 详情分组列表(row: 阶段9记录): 详情分组[] {
           <article class="v2-移动欢迎卡" :class="移动欢迎卡类">
             <p>您好，{{ 欢迎用户名 }}</p>
             <h1>{{ 是渠道端 ? "高效处理渠道业务" : "及时处理审核事项" }}</h1>
-            <span>{{ 描述 || "联软渠道管理平台" }}</span>
+            <span>{{ 描述 || "联软CRM系统" }}</span>
           </article>
 
           <div class="v2-移动指标网格">

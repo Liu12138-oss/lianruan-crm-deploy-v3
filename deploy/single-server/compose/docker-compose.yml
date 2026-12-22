@@ -24,7 +24,7 @@ services:
       retries: 20
 
   api-1:
-    image: lianruan-crm-v3-api:${V3_IMAGE_TAG:-3.0.0-stage9.20260727}
+    image: lianruan-crm-v3-api:${V3_API_IMAGE_TAG:-${V3_IMAGE_TAG:-3.0.0-stage9.20260727}}
     container_name: lianruan-crm-v3-api-1
     restart: unless-stopped
     env_file:
@@ -60,7 +60,7 @@ services:
       start_period: 20s
 
   api-2:
-    image: lianruan-crm-v3-api:${V3_IMAGE_TAG:-3.0.0-stage9.20260727}
+    image: lianruan-crm-v3-api:${V3_API_IMAGE_TAG:-${V3_IMAGE_TAG:-3.0.0-stage9.20260727}}
     container_name: lianruan-crm-v3-api-2
     restart: unless-stopped
     env_file:
@@ -241,6 +241,50 @@ services:
     volumes:
       - ${INSTALL_ROOT:-/opt/lianruan-crm-v3}/data/uploads:/app/uploads
       - ${INSTALL_ROOT:-/opt/lianruan-crm-v3}/logs/worker-order-preapproval:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - data_net
+      - app_net
+    healthcheck:
+      test: ["CMD-SHELL", 'node -e "process.kill(1, 0)"']
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  worker-webhook:
+    profiles: ["webhook"]
+    image: lianruan-crm-v3-worker:${V3_IMAGE_TAG:-3.0.0-stage9.20260727}
+    container_name: lianruan-crm-v3-worker-webhook
+    restart: unless-stopped
+    command: ["node", "apps/worker/dist/webhook-main.js"]
+    env_file:
+      - ${INSTALL_ROOT:-/opt/lianruan-crm-v3}/config/v3.env
+    volumes:
+      - ${INSTALL_ROOT:-/opt/lianruan-crm-v3}/logs/worker-webhook:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - data_net
+      - app_net
+    healthcheck:
+      test: ["CMD-SHELL", 'node -e "process.kill(1, 0)"']
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  worker-internal-crm:
+    profiles: ["internal-crm"]
+    image: lianruan-crm-v3-worker:${V3_IMAGE_TAG:-3.0.0-stage9.20260727}
+    container_name: lianruan-crm-v3-worker-internal-crm
+    restart: unless-stopped
+    command: ["node", "apps/worker/dist/internal-crm-main.js"]
+    env_file:
+      - ${INSTALL_ROOT:-/opt/lianruan-crm-v3}/config/v3.env
+    volumes:
+      - ${INSTALL_ROOT:-/opt/lianruan-crm-v3}/logs/worker-internal-crm:/app/logs
     depends_on:
       postgres:
         condition: service_healthy

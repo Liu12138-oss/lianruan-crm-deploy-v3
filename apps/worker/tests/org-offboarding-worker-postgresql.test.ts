@@ -61,10 +61,11 @@ function 创建任务存储(): 组织离职交接任务存储 {
 }
 
 async function 创建区域(): Promise<string> {
+  const 唯一后缀 = randomUUID();
   const 结果 = await 获取连接池().query<{ id: string }>(
     `INSERT INTO org.regions(region_code,region_name,region_level)
      VALUES($1,$2,'region') RETURNING id::text AS id`,
-    [`${测试前缀}_${randomUUID()}`, "离职交接真实数据库验收区域"],
+    [`${测试前缀}_${唯一后缀}`, `离职交接真实数据库验收区域_${唯一后缀}`],
   );
   const id = 结果.rows[0]!.id;
   区域编号集合.push(id);

@@ -7,7 +7,7 @@
   <meta name="format-detection" content="telephone=no" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563c7'/%3E%3Cpath d='M9 10h14v12H9z' fill='white'/%3E%3C/svg%3E" />
   <title>联软渠道管理平台移动端</title>
-  <link rel="stylesheet" href="mobile.css?v=7" />
+  <link rel="stylesheet" href="mobile.css?v=9" />
   <script>
     (function () {
       const scope = new URLSearchParams(window.location.search).get('scope');
@@ -359,8 +359,125 @@
       </main>
 
       <nav v-if="showNavigation" class="bottom-nav" aria-label="主导航">
-        <button v-for="item in navigation" :key="item.path" type="button" :class="{ active: isNavActive(item) }" @click="go(item.path)"><span>{{ item.icon }}</span>{{ item.label }}</button>
+        <button v-for="item in navigation" :key="item.path" type="button" :class="{ active: isNavActive(item) || (item.action === 'quick-quote' && quickQuote.visible) }" @click="activateNavigation(item)"><span>{{ item.icon }}</span>{{ item.label }}</button>
       </nav>
+
+      <div v-if="quickQuote.visible" class="quick-quote-mask" role="dialog" aria-modal="true" aria-labelledby="quickQuoteTitle" @click.self="closeQuickQuote">
+        <section class="mobile-quick-quote">
+          <header class="mobile-quick-quote__header">
+            <div><h2 id="quickQuoteTitle">快速报价器</h2><p>按当前账号口径实时试算，仅供报价参考，不关联商机、不保存报价单。</p></div>
+            <button class="icon-button" type="button" aria-label="关闭快速报价器" @click="closeQuickQuote">×</button>
+          </header>
+
+          <div class="mobile-quick-quote__toolbar">
+            <label><span>端点数量</span><input v-model.number="quickQuote.endpoints" type="number" min="1" step="1" inputmode="numeric" /></label>
+            <label class="mobile-quick-quote__search"><span>搜索</span><input v-model="quickQuote.search" type="search" placeholder="搜索产品、模块或功能" /></label>
+            <small>{{ quickQuotePriceBasis }}</small>
+          </div>
+
+          <div class="mobile-quick-quote__body">
+            <section class="mobile-quick-quote__catalog">
+              <nav class="mobile-quick-quote__type-tabs" aria-label="产品类型">
+                <button type="button" :class="{ active: quickQuote.tab === '软件模块' }" @click="quickQuote.tab = '软件模块'">软件模块</button>
+                <button type="button" :class="{ active: quickQuote.tab === '套餐' }" @click="quickQuote.tab = '套餐'">套餐</button>
+                <button type="button" :class="{ active: quickQuote.tab === '硬件' }" @click="quickQuote.tab = '硬件'">硬件</button>
+              </nav>
+
+              <div v-if="quickQuote.loading" class="quick-quote-state">产品目录加载中…</div>
+              <div v-else-if="quickQuote.error && !quickQuote.tree.length" class="quick-quote-state quick-quote-state--error">{{ quickQuote.error }}</div>
+              <template v-else>
+                <div v-if="quickQuote.tab === '软件模块'" class="quick-quote-workbench">
+                  <aside v-if="quickQuote.tree.length" class="quick-quote-categories" aria-label="产品大类">
+                    <button v-for="category in quickQuote.tree" :key="category.id" type="button" :class="{ active: quickQuoteCurrentCategory && category.id === quickQuoteCurrentCategory.id && !quickQuote.search.trim() }" @click="quickQuote.categoryId = category.id; quickQuote.search = ''">
+                      <span>{{ category.name }}</span>
+                      <small>{{ (category.modules || []).length }}</small>
+                    </button>
+                  </aside>
+                  <div class="quick-quote-modules">
+                    <article v-for="module in quickQuoteModules" :key="module.id" class="quick-quote-module-card">
+                      <header>
+                        <label><input type="checkbox" :checked="module.features.length > 0 && quickQuoteModuleSelectedCount(module) === module.features.length" :indeterminate.prop="quickQuoteModuleSelectedCount(module) > 0 && quickQuoteModuleSelectedCount(module) < module.features.length" @change="toggleQuickQuoteModule(module)" /><strong>{{ module.name }}</strong></label>
+                        <small>已选 {{ quickQuoteModuleSelectedCount(module) }}/{{ module.features.length }}</small>
+                      </header>
+                      <div class="quick-quote-feature-list">
+                        <label v-for="feature in module.features" :key="feature.id" class="quick-quote-feature-option" :class="{ selected: quickQuoteFeatureSelected(feature) }">
+                          <input type="checkbox" :checked="quickQuoteFeatureSelected(feature)" @change="toggleQuickQuoteFeature(feature)" />
+                          <span><b>{{ feature.name }}</b><small>{{ feature.productCode || feature.id }} · {{ feature.unit || '套' }}</small></span>
+                        </label>
+                      </div>
+                    </article>
+                    <div v-if="!quickQuoteModules.length" class="quick-quote-state">没有匹配的功能模块</div>
+                  </div>
+                </div>
+
+                <section v-else-if="quickQuote.tab === '套餐'" class="quick-quote-card-list">
+                  <button v-for="item in quickQuotePackages" :key="item.id" class="quick-quote-choice-card" :class="{ selected: quickQuotePackageSelected(item) }" type="button" @click="toggleQuickQuotePackage(item)">
+                    <span><strong>{{ item.name }}</strong><small>{{ item.desc || item.code || '标准套餐' }}</small><em>{{ (item.featureIds || []).length }} 项功能 · {{ (item.hardwareIds || []).length }} 项硬件</em></span>
+                    <b>{{ quickQuotePackageSelected(item) ? '已选' : '加入' }}</b>
+                  </button>
+                  <div v-if="!quickQuotePackages.length" class="quick-quote-state">暂无匹配套餐</div>
+                </section>
+
+                <section v-else class="quick-quote-card-list">
+                  <button v-for="item in quickQuoteHardware" :key="item.id" class="quick-quote-choice-card" :class="{ selected: quickQuoteHardwareSelected(item) }" type="button" @click="toggleQuickQuoteHardware(item)">
+                    <span><strong>{{ item.name }}</strong><small>{{ item.specs || item.desc || item.model || '硬件产品' }} · {{ item.unit || '台' }}</small></span>
+                    <b>{{ quickQuoteHardwareSelected(item) ? '已选' : '加入' }}</b>
+                  </button>
+                  <div v-if="!quickQuoteHardware.length" class="quick-quote-state">暂无匹配硬件</div>
+                </section>
+              </template>
+            </section>
+
+            <aside class="mobile-quick-quote__summary-pane" aria-label="已选清单与参考价">
+              <header class="quick-quote-summary-head">
+                <div><strong>已选清单</strong><small>已选 {{ quickQuoteSelectedList.length }} 项</small></div>
+                <button type="button" :disabled="!quickQuoteSelectedList.length" @click="clearQuickQuoteSelection">清空</button>
+              </header>
+
+              <div v-if="!quickQuoteSelectedList.length" class="quick-quote-state">从产品目录选择软件模块、套餐或硬件，参考价会自动计算。</div>
+              <template v-else>
+                <div class="quick-quote-selected-list">
+                  <article v-for="item in quickQuoteSelectedList" :key="item.key" class="quick-quote-selected-item">
+                    <span><strong>{{ item.name }}</strong><small>{{ item.type }} · {{ item.unit }}</small></span>
+                    <label v-if="item.type !== '套餐'"><span>数量</span><input :value="quickQuoteQuantityValue(item)" type="number" min="1" step="1" inputmode="numeric" @input="updateQuickQuoteQuantity(item, $event)" @blur="normalizeQuickQuoteQuantity(item)" /></label>
+                    <button type="button" aria-label="移除" @click="removeQuickQuoteItem(item)">×</button>
+                  </article>
+                </div>
+
+                <p v-if="quickQuote.error" class="form-error" role="alert">{{ quickQuote.error }}</p>
+                <div v-else-if="quickQuote.calculating" class="quick-quote-state">正在计算参考价…</div>
+
+                <template v-if="quickQuote.result">
+                  <section class="quick-quote-total-card">
+                    <span>参考总价</span>
+                    <strong>{{ formatAmount(quickQuote.result.total) }}</strong>
+                    <small>{{ quickQuotePriceBasis }}</small>
+                  </section>
+                  <p class="quick-quote-context-note">{{ quickQuoteHasReference ? '内部参考口径，正式报价以审批和合同为准。' : '仅展示当前账号适用的渠道等级价，不含标准价、其他层级价和内部成本。' }}</p>
+                  <div v-if="quickQuoteHasReference && quickQuote.result.渠道价格参考" class="quick-quote-reference-grid">
+                    <span><small>标准价</small><b>{{ formatAmount(quickQuote.result.渠道价格参考.标准价) }}</b></span>
+                    <span><small>区域覆盖价</small><b>{{ formatAmount(quickQuote.result.渠道价格参考.区域覆盖价) }}</b></span>
+                    <span><small>一级渠道价</small><b>{{ formatAmount(quickQuote.result.渠道价格参考.一级) }}</b></span>
+                    <span><small>二级渠道价</small><b>{{ formatAmount(quickQuote.result.渠道价格参考.二级) }}</b></span>
+                  </div>
+                  <section class="quick-quote-detail-list">
+                    <article v-for="item in quickQuote.result.items || []" :key="item.id">
+                      <span><strong>{{ item.名称 }}</strong><small>{{ item.数量 }} × {{ formatAmount(item.单价) }}</small></span>
+                      <b>{{ formatAmount(item.小计) }}</b>
+                    </article>
+                  </section>
+                  <p class="quick-quote-workload">{{ quickQuote.result.workloadSummary }}</p>
+                </template>
+              </template>
+            </aside>
+          </div>
+
+          <footer class="mobile-quick-quote__footer">
+            <div><small>仅供报价参考，不生成报价单、不打印、不转订单。</small><strong>{{ quickQuote.result ? formatAmount(quickQuote.result.total) : '待试算' }}</strong></div>
+            <button type="button" @click="closeQuickQuote">关闭</button>
+          </footer>
+        </section>
+      </div>
 
       <div v-if="reviewDialog.visible" class="dialog-mask" role="dialog" aria-modal="true" aria-labelledby="reviewTitle">
         <section class="review-dialog">
@@ -398,6 +515,6 @@
   <script src="libs/vue.min.js"></script>
   <script src="emm-h5-sso.js?v=1"></script>
   <script src="message-client.js?v=1"></script>
-  <script src="mobile-app.js?v=20"></script>
+  <script src="mobile-app.js?v=22"></script>
 </body>
 </html>

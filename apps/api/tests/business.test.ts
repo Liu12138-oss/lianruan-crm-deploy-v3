@@ -244,6 +244,18 @@ describe("阶段9业务兼容接口", () => {
     });
     const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });
 
+    const 批次 = `ORDER-FORMAL-${Date.now()}`;
+    await 准备渠道范围测试角色(pool);
+    const 区域编号 = await 准备渠道范围测试区域(pool, 批次);
+    const 区域管理员 = await 创建渠道范围测试用户(
+      pool,
+      批次,
+      "region_manager",
+      "区域管理员",
+      "region_manager",
+      "region",
+      区域编号,
+    );
     const 唯一后缀 = randomUUID();
     const 客户名称 = `阶段9自动化验收客户-${唯一后缀}`;
     const 信用代码 = `91370000${String(Date.now()).slice(-10)}`;
@@ -254,6 +266,7 @@ describe("阶段9业务兼容接口", () => {
         creditCode: 信用代码,
         contact: "验收联系人",
         phone: "13800000000",
+        region: `${批次}-测试区域`,
       })
       .expect(200);
     expect(报备.body.data.状态).toBe("pending");
@@ -295,6 +308,7 @@ describe("阶段9业务兼容接口", () => {
         registrationId: 报备.body.data.id,
         name: "阶段9自动化验收商机",
         amount: 88000,
+        assignedRegionManagerUserId: 区域管理员.id,
       })
       .expect(200);
     expect(商机.body.data.客户名称).toBe(客户名称);
@@ -354,32 +368,24 @@ describe("阶段9业务兼容接口", () => {
       .send({ quoteId: 报价.body.data.id })
       .expect(200);
     expect(订单.body.data.状态).toBe("primary_confirmed");
+    expect(订单.body.data.原始数据.assignedRegionManagerUserId).toBe(区域管理员.id);
+    expect(订单.body.data.原始数据.assignedRegionManagerName).toBe(区域管理员.display_name);
     const 建单审计 = await pool.query<{ action_code: string }>(
       `SELECT action_code FROM audit.audit_logs
        WHERE module_code = 'orders' AND target_id = $1::text
-       ORDER BY created_at DESC LIMIT 1`,
+       ORDER BY created_at ASC`,
       [订单.body.data.id],
     );
-    expect(建单审计.rows[0]?.action_code).toBe("create_from_quote");
+    expect(建单审计.rows.map((项) => 项.action_code)).toEqual(
+      expect.arrayContaining(["create_from_quote", "order.approval.assignee"]),
+    );
 
     const V2订单列表 = await request(app).get("/api/v2/orders?pageSize=20").expect(200);
     const V2订单 = V2订单列表.body.data.find(
       (项: { uuid?: string }) => 项.uuid === 订单.body.data.id,
     );
     expect(V2订单?.id).toMatch(/^LS-.+-\d{8}-\d{4}$/);
-    const 批次 = `ORDER-FORMAL-${Date.now()}`;
-    await 准备渠道范围测试角色(pool);
-    const 区域编号 = await 准备渠道范围测试区域(pool, 批次);
     const 渠道商 = await 创建渠道范围测试渠道(pool, 批次, "正式编号", 区域编号);
-    const 区域管理员 = await 创建渠道范围测试用户(
-      pool,
-      批次,
-      "region_manager",
-      "区域管理员",
-      "region_manager",
-      "region",
-      区域编号,
-    );
     const 超级管理员 = await 创建渠道范围测试用户(
       pool,
       批次,
@@ -470,9 +476,16 @@ describe("阶段9业务兼容接口", () => {
     let 商机编号 = "";
     let 当前阶段 = "";
     try {
+      const { 区域名称, 区管 } = await 准备商机区管(pool, 批次);
       const 创建 = await request(app)
         .post("/api/opportunities")
-        .send({ customer: `${批次}-客户`, name: `${批次}-商机`, amount: 120000 })
+        .send({
+          customer: `${批次}-客户`,
+          name: `${批次}-商机`,
+          amount: 120000,
+          region: 区域名称,
+          assignedRegionManagerUserId: 区管.id,
+        })
         .expect(200);
       商机编号 = 创建.body.data.id;
       当前阶段 = 创建.body.data.原始数据.stage || 创建.body.data.状态;
@@ -566,6 +579,7 @@ describe("阶段9业务兼容接口", () => {
     const 批次 = `OPPORTUNITY-EDIT-AUDIT-${Date.now()}`;
     let 商机编号 = "";
     try {
+      const { 区域名称, 区管 } = await 准备商机区管(pool, 批次);
       const 报备 = await request(app)
         .post("/api/registrations")
         .send({
@@ -573,6 +587,7 @@ describe("阶段9业务兼容接口", () => {
           creditCode: `91370${Date.now().toString().slice(-13)}`,
           contact: "商机编辑验收联系人",
           phone: "13800000001",
+          region: 区域名称,
         })
         .expect(200);
       await request(app)
@@ -581,7 +596,12 @@ describe("阶段9业务兼容接口", () => {
         .expect(200);
       const 创建 = await request(app)
         .post("/api/opportunities")
-        .send({ registrationId: 报备.body.data.id, name: `${批次}-商机`, amount: 1000 })
+        .send({
+          registrationId: 报备.body.data.id,
+          name: `${批次}-商机`,
+          amount: 1000,
+          assignedRegionManagerUserId: 区管.id,
+        })
         .expect(200);
       商机编号 = 创建.body.data.id;
 
@@ -811,6 +831,7 @@ describe("阶段9业务兼容接口", () => {
     });
     const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });
     try {
+      const { 区域名称, 区管 } = await 准备商机区管(pool, `QUOTE-ORDER-NO-${Date.now()}`);
       const 登录用户 = { username: "admin" };
       const 提报账号 = 登录用户.username;
       const 客户名称 = `编号规则客户-${Date.now()}`;
@@ -825,7 +846,12 @@ describe("阶段9业务兼容接口", () => {
       ]);
       const 商机 = await agent
         .post("/api/opportunities")
-        .send({ customer: 客户名称, name: `${客户名称}-商机` })
+        .send({
+          customer: 客户名称,
+          name: `${客户名称}-商机`,
+          region: 区域名称,
+          assignedRegionManagerUserId: 区管.id,
+        })
         .expect(200);
 
       const 报价响应 = await Promise.all(
@@ -872,6 +898,7 @@ describe("阶段9业务兼容接口", () => {
     });
     const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });
     try {
+      const { 区域名称, 区管 } = await 准备商机区管(pool, `OPPORTUNITY-NO-${Date.now()}`);
       const 登录用户 = { username: "admin" };
       const agent = request.agent(app);
       await agent
@@ -885,7 +912,12 @@ describe("阶段9业务兼容接口", () => {
         ["一", "二"].map((后缀) =>
           agent
             .post("/api/opportunities")
-            .send({ customer: `${批次}-${后缀}`, name: `${批次}-${后缀}-商机` })
+            .send({
+              customer: `${批次}-${后缀}`,
+              name: `${批次}-${后缀}-商机`,
+              region: 区域名称,
+              assignedRegionManagerUserId: 区管.id,
+            })
             .expect(200),
         ),
       );
@@ -961,6 +993,15 @@ describe("阶段9业务兼容接口", () => {
         "region",
         区域编号,
       );
+      const 同区域其他区管 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "region_manager_other",
+        "同区域其他区管",
+        "region_manager",
+        "region",
+        区域编号,
+      );
       const 超级管理员 = await 创建渠道范围测试用户(
         pool,
         批次,
@@ -978,18 +1019,67 @@ describe("阶段9业务兼容接口", () => {
       await 绑定渠道范围测试成员(pool, 一级分销商.id, 一级管理员.id, "partner_admin");
       const 客户名称 = `${批次}-二级订单审批客户`;
       const 客户编号 = await 创建渠道范围测试客户(pool, 客户名称, 二级员工.id, 二级分销商.id);
+      const 商机编号 = await 生成测试业务编号(pool, "opportunity");
+      const 商机结果 = await pool.query<{ id: string }>(
+        `
+        INSERT INTO crm.opportunities (
+          opportunity_no, customer_id, partner_id, owner_user_id, region_id,
+          assigned_region_manager_user_id, primary_partner_id, stage_code, raw_stage_name,
+          status_code, expected_amount, extra_json
+        )
+        VALUES ($1, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7::uuid,
+          'registered', 'registered', 'active', 16800, $8::jsonb)
+        ON CONFLICT (opportunity_no) DO UPDATE
+        SET customer_id = EXCLUDED.customer_id,
+            partner_id = EXCLUDED.partner_id,
+            owner_user_id = EXCLUDED.owner_user_id,
+            region_id = EXCLUDED.region_id,
+            assigned_region_manager_user_id = EXCLUDED.assigned_region_manager_user_id,
+            primary_partner_id = EXCLUDED.primary_partner_id,
+            extra_json = crm.opportunities.extra_json || EXCLUDED.extra_json,
+            updated_at = now()
+        RETURNING id::text AS id
+        `,
+        [
+          商机编号,
+          客户编号,
+          二级分销商.id,
+          二级员工.id,
+          区域编号,
+          区域管理员.id,
+          一级分销商.id,
+          JSON.stringify({
+            id: 商机编号,
+            name: `${批次}-二级订单审批商机`,
+            customer: 客户名称,
+            customerName: 客户名称,
+            partnerId: 二级分销商.partner_code,
+            partnerName: 二级分销商.partner_name,
+            assignedStaffId: 二级员工.username,
+            assignedStaffName: 二级员工.display_name,
+            assignedRegionManagerUserId: 区域管理员.id,
+            assignedRegionManagerName: 区域管理员.display_name,
+            region: `${批次}-测试区域`,
+            amount: 16800,
+          }),
+        ],
+      );
+      const 商机 = 商机结果.rows[0];
+      if (!商机) throw new Error("创建二级订单审批测试商机失败。");
       const 报价编号 = await 生成测试业务编号(pool, "quote", 二级员工.username);
       const 报价结果 = await pool.query<{ id: string }>(
         `
         INSERT INTO crm.quotes (
-          quote_no, customer_id, partner_id, owner_user_id, status_code,
+          quote_no, opportunity_id, customer_id, partner_id, owner_user_id, region_id, status_code,
           total_amount, discount_amount, extra_json
         )
-        VALUES ($1, $2::uuid, $3::uuid, $4::uuid, 'approved', 16800, 0, $5::jsonb)
+        VALUES ($1, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, 'approved', 16800, 0, $7::jsonb)
         ON CONFLICT (quote_no) DO UPDATE
-        SET customer_id = EXCLUDED.customer_id,
+        SET opportunity_id = EXCLUDED.opportunity_id,
+            customer_id = EXCLUDED.customer_id,
             partner_id = EXCLUDED.partner_id,
             owner_user_id = EXCLUDED.owner_user_id,
+            region_id = EXCLUDED.region_id,
             status_code = EXCLUDED.status_code,
             total_amount = EXCLUDED.total_amount,
             extra_json = crm.quotes.extra_json || EXCLUDED.extra_json,
@@ -998,9 +1088,11 @@ describe("阶段9业务兼容接口", () => {
         `,
         [
           报价编号,
+          商机.id,
           客户编号,
           二级分销商.id,
           二级员工.id,
+          区域编号,
           JSON.stringify({
             id: 报价编号,
             customer: 客户名称,
@@ -1011,6 +1103,8 @@ describe("阶段9业务兼容接口", () => {
             assignedPartnerName: 一级分销商.partner_name,
             assignedStaffId: 二级员工.username,
             assignedStaffName: 二级员工.display_name,
+            assignedRegionManagerUserId: 区域管理员.id,
+            assignedRegionManagerName: 区域管理员.display_name,
             region: `${批次}-测试区域`,
             total: 16800,
           }),
@@ -1074,6 +1168,28 @@ describe("阶段9业务兼容接口", () => {
         .set("Authorization", 签发测试V2令牌(一级管理员.username))
         .expect(200);
       expect(一级确认.body.data.状态).toBe("primary_confirmed");
+
+      const 区管待办 = await pool.query<{ assignee_user_id: string | null }>(
+        `
+        SELECT assignee_user_id::text AS assignee_user_id
+        FROM ops.approvals
+        WHERE target_type = 'order'
+          AND target_id = $1::uuid
+          AND status_code = 'pending'
+          AND extra_json->>'step' = 'region_confirm'
+        ORDER BY updated_at DESC
+        LIMIT 1
+        `,
+        [订单.body.data.id],
+      );
+      expect(区管待办.rows[0]?.assignee_user_id).toBe(区域管理员.id);
+
+      const 非指定区管调价 = await request(app)
+        .put(`/api/orders/${订单.body.data.id}/price-adjust`)
+        .send({ newAmount: 16880, adjustmentReason: "非指定区管不得处理" })
+        .set("Authorization", 签发测试V2令牌(同区域其他区管.username))
+        .expect(403);
+      expect(非指定区管调价.body.error?.code).toBe("V3_ORDER_REGION_MANAGER_REQUIRED");
 
       // 一级确认后订单进入区管环节，一级渠道仍要能在“已完成”中查看直属二级订单进度。
       const 一级确认后订单列表 = await request(app)
@@ -1222,6 +1338,10 @@ describe("阶段9业务兼容接口", () => {
         区域编号,
       );
       await 绑定渠道范围测试成员(pool, 渠道.id, 员工.id, "staff");
+      await pool.query(
+        "UPDATE channel.partners SET city_name = '南京市', agreement_no = $2, country_calling_code = '86' WHERE id = $1::uuid",
+        [渠道.id, `${批次}-协议`],
+      );
       const 第一笔 = await 创建渠道范围测试报价和订单(
         pool,
         `${批次}-REGION`,
@@ -1235,12 +1355,52 @@ describe("阶段9业务兼容接口", () => {
       );
       await 创建渠道范围测试订单审批待办(pool, `${批次}-REGION`, 第一笔.订单, 渠道, 员工);
 
-      const 超管代替区管 = await request(app)
-        .put(`/api/orders/${第一笔.订单.id}/status`)
+      const 超管兜底订单 = await 创建渠道范围测试报价和订单(
+        pool,
+        `${批次}-SUPER-FALLBACK`,
+        `${批次}-超管兜底客户`,
+        渠道,
+        员工,
+      );
+      await pool.query(
+        `UPDATE crm.orders
+         SET status_code = 'primary_confirmed',
+             assigned_region_manager_user_id = $2::uuid,
+             extra_json = extra_json || '{"status":"primary_confirmed"}'::jsonb
+         WHERE id = $1::uuid`,
+        [超管兜底订单.订单.id, 区管.id],
+      );
+      // 指定区管停用后不能继续处理，必须由超管兜底，且审计保留原指定负责人。
+      await pool.query("UPDATE iam.users SET status_code = 'disabled' WHERE id = $1::uuid", [
+        区管.id,
+      ]);
+      const 超管兜底 = await request(app)
+        .put(`/api/orders/${超管兜底订单.订单.id}/status`)
         .set("Authorization", 签发测试V2令牌(超管.username))
-        .send({ status: "confirmed", reason: "不应允许超管代替区管推进" })
-        .expect(403);
-      expect(超管代替区管.body.error?.code).toBe("V3_ORDER_REGION_MANAGER_REQUIRED");
+        .send({
+          status: "pending_superadmin_confirm",
+          action: "region_confirm",
+          reason: "指定区管不可用时由超管兜底确认",
+        });
+      expect(超管兜底.status).toBe(200);
+      expect(超管兜底.body.data.状态).toBe("pending_superadmin_confirm");
+      const 超管兜底审计 = await pool.query<{
+        before_json: Record<string, unknown>;
+        after_json: Record<string, unknown>;
+      }>(
+        `
+        SELECT before_json, after_json
+        FROM audit.audit_logs
+        WHERE module_code = 'orders' AND target_id = $1::text AND action_code = 'region_confirm'
+        ORDER BY created_at DESC
+        LIMIT 1
+        `,
+        [超管兜底订单.订单.id],
+      );
+      expect(超管兜底审计.rows[0]?.after_json.fallbackBySuperadmin).toBe(true);
+      await pool.query("UPDATE iam.users SET status_code = 'active' WHERE id = $1::uuid", [
+        区管.id,
+      ]);
 
       const 其他区域编号 = await 准备渠道范围测试区域(pool, `${批次}-跨区防护`);
       const 其他区域区管 = await 创建渠道范围测试用户(
@@ -2693,6 +2853,98 @@ describe("阶段9业务兼容接口", () => {
     }
   }, 20000);
 
+  it("区管和超管可指派客户渠道与销售负责人并保留审计", async () => {
+    const app = 创建应用({ env: 测试环境变量 });
+    const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });
+    const 批次 = `REG-ASSIGN-${Date.now()}`;
+    try {
+      const 数据 = await 准备渠道范围测试数据(pool, 批次);
+
+      const 缺少负责人 = await request(app)
+        .put(`/api/registrations/${数据.其他渠道报备.id}`)
+        .set("Authorization", 签发测试V2令牌(数据.区域管理员.username))
+        .send({ partnerId: 数据.渠道一.partner_code })
+        .expect(400);
+      expect(缺少负责人.body.error?.code).toBe("V3_REGISTRATION_OWNER_REQUIRED");
+
+      const 跨区域指派 = await request(app)
+        .put(`/api/registrations/${数据.其他渠道报备.id}`)
+        .set("Authorization", 签发测试V2令牌(数据.区域管理员.username))
+        .send({
+          partnerId: 数据.其他区域渠道.partner_code,
+          ownerUserId: 数据.其他区域员工.id,
+          changeReason: "越权跨区域指派验证",
+        })
+        .expect(403);
+      expect(跨区域指派.body.error?.code).toBe("V3_BUSINESS_REGION_SCOPE_FORBIDDEN");
+
+      const 渠道账号越权 = await request(app)
+        .put(`/api/registrations/${数据.员工本人报备.id}`)
+        .set("Authorization", 签发测试V2令牌(数据.员工一.username))
+        .send({ partnerId: 数据.渠道一.partner_code, ownerUserId: 数据.员工一.id })
+        .expect(403);
+      expect(渠道账号越权.body.error?.code).toBe("V3_REGISTRATION_ASSIGNMENT_FORBIDDEN");
+
+      const 指派结果 = await request(app)
+        .put(`/api/registrations/${数据.其他渠道报备.id}`)
+        .set("Authorization", 签发测试V2令牌(数据.区域管理员.username))
+        .send({
+          partnerId: 数据.渠道一.partner_code,
+          ownerUserId: 数据.员工一.id,
+          changeReason: "区域调整后重新指派渠道",
+        })
+        .expect(200);
+      expect(指派结果.body.data).toMatchObject({
+        partnerName: 数据.渠道一.partner_name,
+        assignedStaffName: 数据.员工一.display_name,
+        状态: "approved",
+      });
+
+      const 数据库归属 = await pool.query<{
+        partner_id: string;
+        owner_user_id: string;
+        region_id: string;
+        assignment_history: Array<Record<string, unknown>>;
+      }>(
+        `
+        SELECT partner_id::text AS partner_id, owner_user_id::text AS owner_user_id,
+          region_id::text AS region_id,
+          COALESCE(extra_json->'assignmentHistory', '[]'::jsonb) AS assignment_history
+        FROM crm.registrations
+        WHERE id = $1::uuid
+        `,
+        [数据.其他渠道报备.id],
+      );
+      expect(数据库归属.rows[0]).toMatchObject({
+        partner_id: 数据.渠道一.id,
+        owner_user_id: 数据.员工一.id,
+      });
+      expect(数据库归属.rows[0]?.assignment_history.at(-1)).toMatchObject({
+        fromPartnerId: 数据.渠道二.id,
+        toPartnerId: 数据.渠道一.id,
+        toOwnerUserId: 数据.员工一.id,
+        changeReason: "区域调整后重新指派渠道",
+      });
+
+      const 审计 = await pool.query<{ action_code: string }>(
+        `
+        SELECT action_code
+        FROM audit.audit_logs
+        WHERE target_id = $1
+          AND action_code IN ('registration.channel_changed', 'registration.owner_transferred')
+        ORDER BY created_at
+        `,
+        [数据.其他渠道报备.id],
+      );
+      expect(审计.rows.map((项) => 项.action_code)).toEqual([
+        "registration.channel_changed",
+        "registration.owner_transferred",
+      ]);
+    } finally {
+      await pool.end();
+    }
+  }, 20000);
+
   it("既往客户导入后可通过企业搜索模糊匹配并回填", async () => {
     const app = 创建应用({ env: 测试环境变量 });
     const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });
@@ -2793,6 +3045,69 @@ describe("阶段9业务兼容接口", () => {
     expect(密钥审计.rows.map((项) => 项.action_code)).toEqual(
       expect.arrayContaining(["create_client", "reset_secret"]),
     );
+    await pool.end();
+  });
+
+  it("OpenAPI全部资源授权可以保存并在令牌和调用中生效", async () => {
+    const app = 创建应用({ env: 测试环境变量 });
+    const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });
+    const 超级管理员结果 = await pool.query<{ id: string }>(
+      `
+      SELECT u.id::text AS id
+      FROM iam.users u
+      JOIN iam.user_roles ur ON ur.user_id = u.id
+      JOIN iam.roles r ON r.id = ur.role_id
+      WHERE u.status_code = 'active' AND r.role_code = 'superadmin'
+      ORDER BY u.created_at
+      LIMIT 1
+      `,
+    );
+    const 绑定用户 = 超级管理员结果.rows[0];
+    if (!绑定用户?.id) throw new Error("未找到用于OpenAPI全部资源验收的超级管理员。");
+
+    const 名称 = `阶段9.13全部资源Client-${Date.now()}`;
+    const 创建 = await request(app)
+      .post("/api/open-api/clients")
+      .send({
+        name: 名称,
+        boundUserId: 绑定用户.id,
+        status: "active",
+        ipWhitelist: [],
+        allowedResources: ["registrations"],
+        remark: "全部资源授权验收",
+      })
+      .expect(200);
+
+    const 更新 = await request(app)
+      .put(`/api/open-api/clients/${创建.body.data.id}`)
+      .send({
+        name: 名称,
+        boundUserId: 绑定用户.id,
+        status: "active",
+        ipWhitelist: [],
+        allowedResources: ["*"],
+        remark: "全部资源授权验收",
+      })
+      .expect(200);
+    expect(更新.body.data.allowedResources).toEqual(["*"]);
+
+    const 列表 = await request(app).get("/api/open-api/clients").expect(200);
+    const 已保存 = 列表.body.data.find((项: { id: string }) => 项.id === 创建.body.data.id);
+    expect(已保存.allowedResources).toEqual(["*"]);
+
+    const 令牌 = await request(app)
+      .post("/api/open/v1/auth/token")
+      .send({ appKey: 创建.body.data.appKey, appSecret: 创建.body.data.appSecret })
+      .expect(200);
+    expect(令牌.body.data.allowedResources).toEqual(["*"]);
+
+    const 开放客户 = await request(app)
+      .get("/api/open/v1/registrations?pageSize=1")
+      .set("Authorization", `Bearer ${令牌.body.data.accessToken}`)
+      .expect(200);
+    expect(开放客户.body.success).toBe(true);
+
+    await request(app).delete(`/api/open-api/clients/${创建.body.data.id}`).expect(200);
     await pool.end();
   });
 
@@ -3070,6 +3385,7 @@ describe("客户报备查重与订单质保", () => {
           projectName: `${批次}-报备项目`,
           endpointRange: "100~199",
           protectDays: 180,
+          assignedRegionManagerUserId: 数据.区域管理员.id,
         })
         .expect(200);
       expect(创建.body.data.状态).toBe("pending");
@@ -3100,15 +3416,20 @@ describe("客户报备查重与订单质保", () => {
         expected_amount: string;
         source: string;
         project_name: string;
+        assigned_region_manager_user_id: string | null;
+        assigned_region_manager_name: string | null;
       }>(
         `
         SELECT COUNT(*)::text AS count,
                MIN(c.customer_name) AS customer_name,
                MIN(o.expected_amount::text) AS expected_amount,
                MIN(o.extra_json->>'source') AS source,
-               MIN(o.extra_json->>'name') AS project_name
+               MIN(o.extra_json->>'name') AS project_name,
+               MIN(o.assigned_region_manager_user_id::text) AS assigned_region_manager_user_id,
+               MIN(manager.display_name) AS assigned_region_manager_name
         FROM crm.opportunities o
         JOIN crm.customers c ON c.id = o.customer_id
+        LEFT JOIN iam.users manager ON manager.id = o.assigned_region_manager_user_id
         WHERE o.registration_id = $1::uuid
         `,
         [报备编号],
@@ -3119,6 +3440,26 @@ describe("客户报备查重与订单质保", () => {
         expected_amount: "0.00",
         source: "市场活动",
         project_name: `${批次}-报备项目`,
+        assigned_region_manager_user_id: 数据.区域管理员.id,
+        assigned_region_manager_name: 数据.区域管理员.display_name,
+      });
+
+      const 自动商机审计 = await pool.query<{ after_json: Record<string, unknown> }>(
+        `
+        SELECT after_json
+        FROM audit.audit_logs
+        WHERE module_code = 'opportunities'
+          AND action_code = 'create_from_registration'
+          AND target_id = $1
+        ORDER BY created_at DESC
+        LIMIT 1
+        `,
+        [审批.body.data.原始数据.convertedOpportunityId],
+      );
+      expect(自动商机审计.rows[0]?.after_json).toMatchObject({
+        registrationId: 报备编号,
+        regionManagerUserId: 数据.区域管理员.id,
+        regionManagerName: 数据.区域管理员.display_name,
       });
 
       await request(app)
@@ -3545,6 +3886,734 @@ describe("客户报备查重与订单质保", () => {
       await pool.end();
     }
   }, 30000);
+
+  it("商机区管候选只返回同区域有效区管并阻断跨区域提交", async () => {
+    const app = 创建应用({ env: 测试环境变量 });
+    const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });
+    const 批次 = `OPPORTUNITY-ASSIGNMENT-${Date.now()}`;
+    try {
+      await 准备渠道范围测试角色(pool);
+      const 甲区域编号 = await 准备渠道范围测试区域(pool, `${批次}-甲`);
+      const 乙区域编号 = await 准备渠道范围测试区域(pool, `${批次}-乙`);
+      const 甲区域区管 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "region_manager_a",
+        "甲区域区管",
+        "region_manager",
+        "region",
+        甲区域编号,
+      );
+      const 乙区域区管 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "region_manager_b",
+        "乙区域区管",
+        "region_manager",
+        "region",
+        乙区域编号,
+      );
+      const 停用区管 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "region_manager_disabled",
+        "停用区管",
+        "region_manager",
+        "region",
+        甲区域编号,
+      );
+      await pool.query("UPDATE iam.users SET status_code = 'disabled' WHERE id = $1::uuid", [
+        停用区管.id,
+      ]);
+      const 渠道区管 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "region_manager_partner",
+        "误绑渠道区管",
+        "region_manager",
+        "region",
+        甲区域编号,
+      );
+      const 甲区域渠道 = await 创建渠道范围测试渠道(pool, 批次, "候选甲", 甲区域编号);
+      const 未分级渠道 = await 创建渠道范围测试渠道(pool, 批次, "未分级", 甲区域编号, "none");
+      await 绑定渠道范围测试成员(pool, 甲区域渠道.id, 渠道区管.id, "staff");
+      const 超级管理员 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "superadmin_assignment",
+        "区管候选超级管理员",
+        "superadmin",
+        "all",
+        甲区域编号,
+      );
+
+      const 甲区域候选 = await request(app)
+        .get(`/api/opportunities/assignment-options?regionId=${甲区域编号}`)
+        .set("Authorization", 签发测试V2令牌(超级管理员.username))
+        .expect(200);
+      expect(
+        甲区域候选.body.data.regionManagers.map((项: { userId: string }) => 项.userId),
+      ).toEqual([甲区域区管.id]);
+      expect(甲区域候选.body.data.regionManagers[0]).toMatchObject({
+        userId: 甲区域区管.id,
+        displayName: 甲区域区管.display_name,
+        regionId: 甲区域编号,
+      });
+
+      // 超级管理员不传区域时必须能读取全区域候选，不能把空字符串当 UUID 查询。
+      const 全区域候选 = await request(app)
+        .get("/api/opportunities/assignment-options")
+        .set("Authorization", 签发测试V2令牌(超级管理员.username))
+        .expect(200);
+      const 全区域候选编号 = 全区域候选.body.data.regionManagers.map(
+        (项: { userId: string }) => 项.userId,
+      );
+      expect(全区域候选编号).toEqual(expect.arrayContaining([甲区域区管.id, 乙区域区管.id]));
+      expect(全区域候选编号).not.toContain(停用区管.id);
+      expect(全区域候选编号).not.toContain(渠道区管.id);
+
+      expect(
+        甲区域候选.body.data.unclassifiedPartners.map(
+          (项: { partnerUuid: string }) => 项.partnerUuid,
+        ),
+      ).not.toContain(未分级渠道.id);
+      const 未分级候选 = await request(app)
+        .get(
+          `/api/opportunities/assignment-options?regionId=${甲区域编号}&includeUnclassifiedPartners=true`,
+        )
+        .set("Authorization", 签发测试V2令牌(超级管理员.username))
+        .expect(200);
+      expect(
+        未分级候选.body.data.unclassifiedPartners.map(
+          (项: { partnerUuid: string }) => 项.partnerUuid,
+        ),
+      ).toContain(未分级渠道.id);
+
+      const 缺少区管 = await request(app)
+        .post("/api/opportunities")
+        .set("Authorization", 签发测试V2令牌(超级管理员.username))
+        .send({
+          customer: `${批次}-缺少区管客户`,
+          name: `${批次}-缺少区管商机`,
+          region: `${批次}-甲-测试区域`,
+        })
+        .expect(400);
+      expect(缺少区管.body.error?.code).toBe("V3_OPPORTUNITY_REGION_MANAGER_REQUIRED");
+
+      const 跨区域区管 = await request(app)
+        .post("/api/opportunities")
+        .set("Authorization", 签发测试V2令牌(超级管理员.username))
+        .send({
+          customer: `${批次}-跨区客户`,
+          name: `${批次}-跨区商机`,
+          region: `${批次}-甲-测试区域`,
+          assignedRegionManagerUserId: 乙区域区管.id,
+        })
+        .expect(400);
+      expect(跨区域区管.body.error?.code).toBe("V3_OPPORTUNITY_REGION_MANAGER_INVALID");
+
+      const 正常商机 = await request(app)
+        .post("/api/opportunities")
+        .set("Authorization", 签发测试V2令牌(超级管理员.username))
+        .send({
+          customer: `${批次}-正常客户`,
+          name: `${批次}-正常商机`,
+          region: `${批次}-甲-测试区域`,
+          assignedRegionManagerUserId: 甲区域区管.id,
+        })
+        .expect(200);
+      expect(正常商机.body.data.原始数据.assignedRegionManagerUserId).toBe(甲区域区管.id);
+      expect(正常商机.body.data.原始数据.assignedRegionManagerName).toBe(甲区域区管.display_name);
+      expect(正常商机.body.data.原始数据.regionId).toBe(甲区域编号);
+
+      const 创建审计 = await pool.query<{ after_json: Record<string, unknown> }>(
+        `
+        SELECT after_json
+        FROM audit.audit_logs
+        WHERE module_code = 'opportunities' AND action_code = 'create' AND target_id = $1
+        ORDER BY created_at DESC
+        LIMIT 1
+        `,
+        [正常商机.body.data.id],
+      );
+      expect(创建审计.rows[0]?.after_json).toMatchObject({
+        regionManagerUserId: 甲区域区管.id,
+        regionManagerName: 甲区域区管.display_name,
+        region: `${批次}-甲-测试区域`,
+      });
+    } finally {
+      await pool.end();
+    }
+  }, 30000);
+});
+
+describe("商机区管销售与渠道指派", () => {
+  it("渠道账号按所属渠道区域读取区管候选，并阻断跨区候选和缺失区管转单", async () => {
+    const app = 创建应用({ env: 测试环境变量 });
+    const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });
+    const 批次 = `OPPORTUNITY-REGION-SCOPE-${Date.now()}`;
+    try {
+      await 准备渠道范围测试角色(pool);
+      const 甲区域编号 = await 准备渠道范围测试区域(pool, `${批次}-甲`);
+      const 乙区域编号 = await 准备渠道范围测试区域(pool, `${批次}-乙`);
+      const 甲区域区管 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "region_manager_a",
+        "甲区域区管",
+        "region_manager",
+        "region",
+        甲区域编号,
+      );
+      await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "region_manager_b",
+        "乙区域区管",
+        "region_manager",
+        "region",
+        乙区域编号,
+      );
+      const 甲区域渠道 = await 创建渠道范围测试渠道(pool, 批次, "甲", 甲区域编号);
+      const 乙区域渠道 = await 创建渠道范围测试渠道(pool, 批次, "乙", 乙区域编号);
+      const 渠道员工 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "staff",
+        "渠道员工",
+        "staff",
+        "self",
+        甲区域编号,
+      );
+      await 绑定渠道范围测试成员(pool, 甲区域渠道.id, 渠道员工.id, "staff");
+      // 真实渠道账号可能只维护渠道归属而未维护个人区域，候选仍必须按渠道正式区域解析。
+      await pool.query("UPDATE iam.users SET region_id = NULL WHERE id = $1::uuid", [渠道员工.id]);
+
+      const 候选 = await request(app)
+        .get("/api/opportunities/assignment-options")
+        .set("Authorization", 签发测试V2令牌(渠道员工.username))
+        .expect(200);
+      expect(候选.body.data.regionId).toBe(甲区域编号);
+      expect(候选.body.data.regionManagers.map((项: { userId: string }) => 项.userId)).toEqual([
+        甲区域区管.id,
+      ]);
+
+      const 跨区候选 = await request(app)
+        .get(`/api/opportunities/assignment-options?regionId=${乙区域编号}`)
+        .set("Authorization", 签发测试V2令牌(渠道员工.username))
+        .expect(403);
+      expect(跨区候选.body.error?.code).toBe("V3_OPPORTUNITY_REGION_SCOPE_FORBIDDEN");
+
+      const 其他渠道候选 = await request(app)
+        .get(`/api/opportunities/assignment-options?partnerId=${乙区域渠道.id}`)
+        .set("Authorization", 签发测试V2令牌(渠道员工.username))
+        .expect(403);
+      expect(其他渠道候选.body.error?.code).toBe("V3_OPPORTUNITY_PARTNER_SCOPE_FORBIDDEN");
+
+      const 缺失区管报备 = await request(app)
+        .post("/api/registrations")
+        .set("Authorization", 签发测试V2令牌(渠道员工.username))
+        .send({
+          customer: `${批次}-缺失区管报备客户`,
+          contact: "缺失区管联系人",
+          phone: "13800001001",
+          hasOpportunity: true,
+          projectName: `${批次}-缺失区管项目`,
+          endpointRange: "100~199",
+        })
+        .expect(400);
+      expect(缺失区管报备.body.error?.code).toBe("V3_REGISTRATION_REGION_MANAGER_REQUIRED");
+
+      const 报备 = await 创建渠道范围测试报备(
+        pool,
+        批次,
+        `${批次}-渠道越权客户`,
+        甲区域渠道,
+        渠道员工,
+        甲区域编号,
+      );
+      const 其他渠道商机 = await request(app)
+        .post("/api/opportunities")
+        .set("Authorization", 签发测试V2令牌(渠道员工.username))
+        .send({
+          registrationId: 报备.id,
+          name: `${批次}-渠道越权商机`,
+          assignedRegionManagerUserId: 甲区域区管.id,
+          partnerId: 乙区域渠道.id,
+        })
+        .expect(403);
+      expect(其他渠道商机.body.error?.code).toBe("V3_OPPORTUNITY_PARTNER_ASSIGNMENT_FORBIDDEN");
+
+      const 无区管商机 = await 创建渠道范围测试商机(
+        pool,
+        批次,
+        `${批次}-无区管客户`,
+        `${批次}-无区管商机`,
+        甲区域渠道,
+        渠道员工,
+        甲区域编号,
+      );
+      const 产品列表 = await request(app).get("/api/products?pageSize=1").expect(200);
+      const 产品编号 = 产品列表.body.data.数据[0]?.id;
+      const 报价 = await request(app)
+        .post("/api/quotes")
+        .set("Authorization", 签发测试V2令牌(渠道员工.username))
+        .send({
+          opportunityId: 无区管商机.id,
+          endpoints: 100,
+          productIds: 产品编号 ? [产品编号] : [],
+        })
+        .expect(200);
+      const 转单 = await request(app)
+        .post("/api/orders")
+        .set("Authorization", 签发测试V2令牌(渠道员工.username))
+        .send({ quoteId: 报价.body.data.id })
+        .expect(409);
+      expect(转单.body.error?.code).toBe("V3_ORDER_REGION_MANAGER_MISSING");
+    } finally {
+      await pool.end();
+    }
+  }, 30000);
+
+  it("创建和调整商机时校验一级二级渠道、跟进员工并写齐审计", async () => {
+    const app = 创建应用({ env: 测试环境变量 });
+    const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });
+    const 批次 = `OPPORTUNITY-CHANNEL-${Date.now()}`;
+    try {
+      await 准备渠道范围测试角色(pool);
+      const 甲区域编号 = await 准备渠道范围测试区域(pool, `${批次}-甲`);
+      const 乙区域编号 = await 准备渠道范围测试区域(pool, `${批次}-乙`);
+      const 一级渠道 = await 创建渠道范围测试渠道(pool, 批次, "一级", 甲区域编号, "primary");
+      const 二级渠道 = await 创建渠道范围测试渠道(pool, 批次, "二级", 甲区域编号, "secondary");
+      const 未绑定二级 = await 创建渠道范围测试渠道(
+        pool,
+        批次,
+        "未绑定二级",
+        甲区域编号,
+        "secondary",
+      );
+      const 乙区域一级 = await 创建渠道范围测试渠道(
+        pool,
+        批次,
+        "乙区域一级",
+        乙区域编号,
+        "primary",
+      );
+      await pool.query(
+        `
+        INSERT INTO channel.partner_relations (parent_partner_id, child_partner_id, relation_code)
+        VALUES ($1::uuid, $2::uuid, 'primary_secondary')
+        ON CONFLICT DO NOTHING
+        `,
+        [一级渠道.id, 二级渠道.id],
+      );
+
+      const 区管甲 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "region_manager_a",
+        "甲区管",
+        "region_manager",
+        "region",
+        甲区域编号,
+      );
+      const 区管甲二 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "region_manager_a2",
+        "甲区管二",
+        "region_manager",
+        "region",
+        甲区域编号,
+      );
+      const 二级员工 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "secondary_staff",
+        "二级跟进员工",
+        "staff",
+        "self",
+        甲区域编号,
+      );
+      const 一级员工 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "primary_staff",
+        "一级跟进员工",
+        "staff",
+        "self",
+        甲区域编号,
+      );
+      const 其他渠道员工 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "other_channel_staff",
+        "其他渠道员工",
+        "staff",
+        "self",
+        甲区域编号,
+      );
+      const 超级管理员 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "superadmin",
+        "商机渠道超级管理员",
+        "superadmin",
+        "all",
+        甲区域编号,
+      );
+      await 绑定渠道范围测试成员(pool, 二级渠道.id, 二级员工.id, "staff");
+      await 绑定渠道范围测试成员(pool, 一级渠道.id, 一级员工.id, "staff");
+      await 绑定渠道范围测试成员(pool, 未绑定二级.id, 其他渠道员工.id, "staff");
+
+      const 报备 = await 创建渠道范围测试报备(
+        pool,
+        批次,
+        `${批次}-渠道指派客户`,
+        二级渠道,
+        二级员工,
+        甲区域编号,
+      );
+
+      const 创建商机 = await request(app)
+        .post("/api/opportunities")
+        .set("Authorization", 签发测试V2令牌(超级管理员.username))
+        .send({
+          registrationId: 报备.id,
+          name: `${批次}-渠道指派商机`,
+          amount: 32000,
+          assignedRegionManagerUserId: 区管甲.id,
+          primaryPartnerId: 一级渠道.id,
+          secondaryPartnerId: 二级渠道.id,
+          ownerUserId: 二级员工.id,
+        })
+        .expect(200);
+      const 商机编号 = 创建商机.body.data.id as string;
+      expect(创建商机.body.data.原始数据).toMatchObject({
+        primaryPartnerId: 一级渠道.id,
+        primaryPartnerName: 一级渠道.partner_name,
+        secondaryPartnerId: 二级渠道.id,
+        secondaryPartnerName: 二级渠道.partner_name,
+        assignedRegionManagerUserId: 区管甲.id,
+        ownerUserId: 二级员工.id,
+      });
+
+      const 错误层级关系 = await request(app)
+        .post("/api/opportunities")
+        .set("Authorization", 签发测试V2令牌(超级管理员.username))
+        .send({
+          registrationId: 报备.id,
+          name: `${批次}-错误层级商机`,
+          assignedRegionManagerUserId: 区管甲.id,
+          primaryPartnerId: 一级渠道.id,
+          secondaryPartnerId: 未绑定二级.id,
+        })
+        .expect(400);
+      expect(错误层级关系.body.error?.code).toBe("V3_OPPORTUNITY_PARTNER_RELATION_INVALID");
+
+      const 跨区域渠道 = await request(app)
+        .post("/api/opportunities")
+        .set("Authorization", 签发测试V2令牌(超级管理员.username))
+        .send({
+          registrationId: 报备.id,
+          name: `${批次}-跨区域渠道商机`,
+          assignedRegionManagerUserId: 区管甲.id,
+          primaryPartnerId: 乙区域一级.id,
+        })
+        .expect(400);
+      expect(跨区域渠道.body.error?.code).toBe("V3_OPPORTUNITY_PARTNER_REGION_MISMATCH");
+
+      const 错误员工归属 = await request(app)
+        .post("/api/opportunities")
+        .set("Authorization", 签发测试V2令牌(超级管理员.username))
+        .send({
+          registrationId: 报备.id,
+          name: `${批次}-错误员工商机`,
+          assignedRegionManagerUserId: 区管甲.id,
+          primaryPartnerId: 一级渠道.id,
+          secondaryPartnerId: 二级渠道.id,
+          ownerUserId: 其他渠道员工.id,
+        })
+        .expect(400);
+      expect(错误员工归属.body.error?.code).toBe("V3_BUSINESS_STAFF_PARTNER_MISMATCH");
+
+      const 渠道员工改区管 = await request(app)
+        .put(`/api/opportunities/${商机编号}`)
+        .set("Authorization", 签发测试V2令牌(二级员工.username))
+        .send({
+          assignedRegionManagerUserId: 区管甲二.id,
+          changeReason: "订单创建前渠道员工维护本区域区管销售",
+        })
+        .expect(200);
+      expect(渠道员工改区管.body.data.原始数据).toMatchObject({
+        assignedRegionManagerUserId: 区管甲二.id,
+        assignedRegionManagerName: 区管甲二.display_name,
+        ownerUserUuid: 二级员工.id,
+        secondaryPartnerId: 二级渠道.id,
+      });
+
+      const 调整商机 = await request(app)
+        .put(`/api/opportunities/${商机编号}`)
+        .set("Authorization", 签发测试V2令牌(超级管理员.username))
+        .send({
+          name: `${批次}-渠道指派商机-调整`,
+          assignedRegionManagerUserId: 区管甲二.id,
+          primaryPartnerId: 一级渠道.id,
+          ownerUserId: 一级员工.id,
+          changeReason: "渠道退回一级并更换区管销售和跟进员工",
+        })
+        .expect(200);
+      expect(调整商机.body.data.原始数据).toMatchObject({
+        primaryPartnerId: 一级渠道.id,
+        secondaryPartnerId: "",
+        assignedRegionManagerUserId: 区管甲二.id,
+        ownerUserId: 一级员工.id,
+      });
+
+      const 区管变更审计 = await pool.query<{
+        before_json: Record<string, unknown>;
+        after_json: Record<string, unknown>;
+      }>(
+        `
+        SELECT before_json, after_json
+        FROM audit.audit_logs
+        WHERE module_code = 'opportunities'
+          AND target_id = $1
+          AND action_code = 'opportunity.region_manager_changed'
+        ORDER BY created_at ASC
+        LIMIT 1
+        `,
+        [商机编号],
+      );
+      expect(区管变更审计.rows[0]?.before_json).toMatchObject({
+        assignedRegionManagerUserId: 区管甲.id,
+        assignedRegionManagerName: 区管甲.display_name,
+      });
+      expect(区管变更审计.rows[0]?.after_json).toMatchObject({
+        assignedRegionManagerUserId: 区管甲二.id,
+        assignedRegionManagerName: 区管甲二.display_name,
+        changeReason: "订单创建前渠道员工维护本区域区管销售",
+      });
+
+      const 审计 = await pool.query<{ action_code: string; after_json: Record<string, unknown> }>(
+        `
+        SELECT action_code, after_json
+        FROM audit.audit_logs
+        WHERE module_code = 'opportunities'
+          AND target_id = $1
+          AND action_code IN (
+            'opportunity.region_manager_changed',
+            'opportunity.channel_changed',
+            'opportunity.owner_changed'
+          )
+        ORDER BY created_at ASC
+        `,
+        [商机编号],
+      );
+      expect(审计.rows.map((项) => 项.action_code)).toEqual(
+        expect.arrayContaining([
+          "opportunity.region_manager_changed",
+          "opportunity.channel_changed",
+          "opportunity.owner_changed",
+        ]),
+      );
+      expect(
+        审计.rows.find((项) => 项.action_code === "opportunity.owner_changed")?.after_json,
+      ).toMatchObject({
+        ownerUserId: 一级员工.id,
+        ownerUserName: 一级员工.display_name,
+        changeReason: "渠道退回一级并更换区管销售和跟进员工",
+      });
+    } finally {
+      await pool.end();
+    }
+  }, 30000);
+
+  it("渠道账号仅在订单创建前维护区管销售，订单后和内部归属字段均被阻断", async () => {
+    const app = 创建应用({ env: 测试环境变量 });
+    const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });
+    const 批次 = `OPPORTUNITY-REGION-LOCK-${Date.now()}`;
+    let 测试订单号 = "";
+    try {
+      await 准备渠道范围测试角色(pool);
+      const 甲区域编号 = await 准备渠道范围测试区域(pool, `${批次}-甲`);
+      const 乙区域编号 = await 准备渠道范围测试区域(pool, `${批次}-乙`);
+      const 区管甲 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "region_manager_a",
+        "甲区管",
+        "region_manager",
+        "region",
+        甲区域编号,
+      );
+      const 区管甲二 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "region_manager_a2",
+        "甲区管二",
+        "region_manager",
+        "region",
+        甲区域编号,
+      );
+      const 外区区管 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "region_manager_b",
+        "外区区管",
+        "region_manager",
+        "region",
+        乙区域编号,
+      );
+      const 渠道 = await 创建渠道范围测试渠道(pool, 批次, "渠道", 甲区域编号, "primary");
+      const 员工 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "staff",
+        "渠道员工",
+        "staff",
+        "self",
+        甲区域编号,
+      );
+      const 其他员工 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "other_staff",
+        "其他员工",
+        "staff",
+        "self",
+        甲区域编号,
+      );
+      const 超级管理员 = await 创建渠道范围测试用户(
+        pool,
+        批次,
+        "super",
+        "超级管理员",
+        "superadmin",
+        "all",
+        甲区域编号,
+      );
+      await 绑定渠道范围测试成员(pool, 渠道.id, 员工.id, "staff");
+      await 绑定渠道范围测试成员(pool, 渠道.id, 其他员工.id, "staff");
+      const 商机 = await 创建渠道范围测试商机(
+        pool,
+        批次,
+        `${批次}-客户`,
+        `${批次}-区管锁定商机`,
+        渠道,
+        员工,
+        甲区域编号,
+      );
+      await pool.query(
+        `
+        UPDATE crm.opportunities
+        SET assigned_region_manager_user_id = $2::uuid,
+            extra_json = extra_json || jsonb_build_object(
+              'assignedRegionManagerUserId', $2::text,
+              'assignedRegionManagerName', $3::text
+            )
+        WHERE id = $1::uuid
+        `,
+        [商机.id, 区管甲.id, 区管甲.display_name],
+      );
+
+      const 跨区区管 = await request(app)
+        .put(`/api/opportunities/${商机.id}`)
+        .set("Authorization", 签发测试V2令牌(员工.username))
+        .send({
+          assignedRegionManagerUserId: 外区区管.id,
+          changeReason: "渠道员工尝试选择外区区管",
+        })
+        .expect(400);
+      expect(跨区区管.body.error?.code).toBe("V3_OPPORTUNITY_REGION_MANAGER_INVALID");
+
+      const 订单前维护 = await request(app)
+        .put(`/api/opportunities/${商机.id}`)
+        .set("Authorization", 签发测试V2令牌(员工.username))
+        .send({
+          assignedRegionManagerUserId: 区管甲二.id,
+          changeReason: "订单创建前渠道维护区管销售",
+        })
+        .expect(200);
+      expect(订单前维护.body.data.原始数据).toMatchObject({
+        assignedRegionManagerUserId: 区管甲二.id,
+        ownerUserUuid: 员工.id,
+        partnerUuid: 渠道.id,
+      });
+
+      const 维护审计 = await pool.query<{ after_json: Record<string, unknown> }>(
+        `
+        SELECT after_json
+        FROM audit.audit_logs
+        WHERE module_code = 'opportunities'
+          AND target_id = $1
+          AND action_code = 'opportunity.region_manager_changed'
+        ORDER BY created_at ASC
+        LIMIT 1
+        `,
+        [商机.id],
+      );
+      expect(维护审计.rows[0]?.after_json).toMatchObject({
+        assignedRegionManagerUserId: 区管甲二.id,
+        changeReason: "订单创建前渠道维护区管销售",
+      });
+
+      const 订单日期 = new Date(Date.now() + 8 * 60 * 60 * 1000)
+        .toISOString()
+        .slice(0, 10)
+        .replaceAll("-", "");
+      const 订单号 = `LS-${员工.username}-${订单日期}-${String(Date.now() % 10000).padStart(4, "0")}`;
+      测试订单号 = 订单号;
+      await pool.query(
+        `
+        INSERT INTO crm.orders (
+          order_no, customer_id, partner_id, owner_user_id, status_code, total_amount, extra_json
+        )
+        SELECT $1, o.customer_id, o.partner_id, o.owner_user_id, 'confirmed', 0,
+          jsonb_build_object('opportunityUuid', o.id::text)
+        FROM crm.opportunities o
+        WHERE o.id = $2::uuid
+        `,
+        [订单号, 商机.id],
+      );
+
+      const 订单后修改 = await request(app)
+        .put(`/api/opportunities/${商机.id}`)
+        .set("Authorization", 签发测试V2令牌(员工.username))
+        .send({
+          assignedRegionManagerUserId: 区管甲.id,
+          changeReason: "订单创建后渠道尝试修改区管销售",
+        })
+        .expect(403);
+      expect(订单后修改.body.error?.code).toBe("V3_OPPORTUNITY_REGION_MANAGER_LOCKED_BY_ORDER");
+
+      const 渠道改员工 = await request(app)
+        .put(`/api/opportunities/${商机.id}`)
+        .set("Authorization", 签发测试V2令牌(员工.username))
+        .send({
+          ownerUserId: 其他员工.id,
+          changeReason: "渠道尝试调整跟进员工",
+        })
+        .expect(403);
+      expect(渠道改员工.body.error?.code).toBe("V3_OPPORTUNITY_CHANNEL_ASSIGNMENT_FORBIDDEN");
+
+      const 超管订单后调整 = await request(app)
+        .put(`/api/opportunities/${商机.id}`)
+        .set("Authorization", 签发测试V2令牌(超级管理员.username))
+        .send({
+          assignedRegionManagerUserId: 区管甲.id,
+          changeReason: "订单创建后由超级管理员调整区管销售",
+        })
+        .expect(200);
+      expect(超管订单后调整.body.data.原始数据.assignedRegionManagerUserId).toBe(区管甲.id);
+      expect(超管订单后调整.body.data.原始数据.ownerUserUuid).toBe(员工.id);
+    } finally {
+      if (测试订单号) {
+        await pool.query("DELETE FROM crm.orders WHERE order_no = $1", [测试订单号]);
+      }
+      await pool.end();
+    }
+  }, 30000);
 });
 
 type 渠道范围测试用户 = {
@@ -3750,6 +4819,24 @@ async function 准备渠道范围测试数据(pool: Pool, 批次: string) {
   };
 }
 
+async function 准备商机区管(
+  pool: Pool,
+  批次: string,
+): Promise<{ 区域编号: string; 区域名称: string; 区管: 渠道范围测试用户 }> {
+  await 准备渠道范围测试角色(pool);
+  const 区域编号 = await 准备渠道范围测试区域(pool, 批次);
+  const 区管 = await 创建渠道范围测试用户(
+    pool,
+    批次,
+    "opportunity_region_manager",
+    "商机区管销售",
+    "region_manager",
+    "region",
+    区域编号,
+  );
+  return { 区域编号, 区域名称: `${批次}-测试区域`, 区管 };
+}
+
 async function 写入渠道范围测试用户扩展绑定(
   pool: Pool,
   用户编号: string,
@@ -3810,7 +4897,7 @@ async function 创建渠道范围测试渠道(
   批次: string,
   序号: string,
   区域编号: string,
-  层级: "primary" | "secondary" = "primary",
+  层级: "primary" | "secondary" | "none" = "primary",
 ): Promise<渠道范围测试渠道> {
   const 渠道编码 = `${批次}-PARTNER-${序号}`;
   const 渠道名称 = `${批次}-渠道商${序号}`;
@@ -4226,7 +5313,7 @@ async function 创建渠道范围测试客户(
       customer_name, normalized_name, owner_user_id, owner_partner_id, status_code, extra_json
     )
     VALUES ($1, $2, $3::uuid, $4::uuid, 'active', $5::jsonb)
-    ON CONFLICT (normalized_name) WHERE status_code <> 'merged'
+    ON CONFLICT (normalized_name) WHERE status_code <> 'merged' AND deleted_at IS NULL
     DO UPDATE SET
       customer_name = EXCLUDED.customer_name,
       owner_user_id = EXCLUDED.owner_user_id,
@@ -4261,7 +5348,7 @@ async function 插入既往客户搜索样本(pool: Pool, 客户名称: string):
     `
     INSERT INTO crm.customers (customer_name, normalized_name, credit_code, status_code, extra_json)
     VALUES ($1, $2, $3, 'active', $4::jsonb)
-    ON CONFLICT (normalized_name) WHERE status_code <> 'merged'
+    ON CONFLICT (normalized_name) WHERE status_code <> 'merged' AND deleted_at IS NULL
     DO UPDATE SET
       customer_name = EXCLUDED.customer_name,
       credit_code = EXCLUDED.credit_code,

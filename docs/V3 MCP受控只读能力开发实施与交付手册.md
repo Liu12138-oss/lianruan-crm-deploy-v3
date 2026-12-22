@@ -299,7 +299,7 @@ apps/mcp/
 | `V3_MCP_REAL_TOOLS_ENABLED`    | `false`     | 启用真实只读工具；必须同时配置API地址、签名密钥和OAuth/本地测试主体 |
 | `V3_MCP_API_ENABLED`           | `false`     | API侧内部MCP路由总开关；启用时必须有公钥文件                        |
 | `V3_MCP_API_PUBLIC_KEY_FILE`   | 无          | API验证Ed25519主体断言的公钥文件；仅容器内部可读                    |
-| `V3_MCP_ALLOWED_CLIENTS`       | 空          | 空表示没有批准客户端；客户端仍必须显式登记                          |
+| `V3_MCP_ALLOWED_CLIENTS`       | 空          | 显式身份映射启用时空表示以映射名单为边界，允许动态客户端编号；非空时仍须命中附加白名单 |
 | `V3_MCP_ALLOWED_USERS`         | `*`         | `*` 表示不增加用户级限制；非空清单仅用于临时收紧或故障处置          |
 | `V3_MCP_DENIED_USERS`          | 空          | 紧急用户禁用清单，优先级高于默认开放；只用于撤权和故障处置          |
 | `V3_MCP_EXTERNAL_TLS_REQUIRED` | `true`      | 外部 HTTP 入口不得开放 MCP 路径；证书就绪后由 443 提供              |
@@ -325,9 +325,10 @@ apps/mcp/
 | `V3_MCP_OAUTH_AUDIENCE`            | 与资源地址绑定，拒绝通用 `api`                                           |
 | `V3_MCP_OAUTH_SCOPES`              | 按工具拆分的最小范围，例如 `mcp:connect mcp:registration:read`           |
 | `V3_MCP_OAUTH_JWKS_URL`            | 令牌签名公钥地址或受控缓存地址                                           |
+| `V3_MCP_IDENTITY_MAP_FILE`         | 显式身份映射文件；非本地真实远程模式必填，`issuer + subject` 唯一映射到 V3 用户 UUID |
 | `V3_MCP_OAUTH_ALLOWED_ORIGINS`     | 明确的 RedClaw、反向代理和测试来源                                       |
-| `V3_MCP_OAUTH_CLIENT_REGISTRATION` | `pre_registered`；首期使用预注册，保留 Client ID Metadata Documents 演进 |
-| `V3_MCP_OAUTH_DCR_ENABLED`         | `false`；不启用已废弃的动态客户端注册                                    |
+| `V3_MCP_OAUTH_CLIENT_REGISTRATION` | 赤兔没有专用客户端时不得把预注册作为唯一前提；服务端以显式主体映射和令牌校验为授权边界 |
+| `V3_MCP_OAUTH_DCR_ENABLED`         | `false`；不依赖 IAM 动态客户端注册作为身份安全边界                         |
 
 ### 7.3 赤兔 RedClaw 本地测试配置
 
@@ -359,12 +360,15 @@ RedClaw 的界面字段最终会写入 `~/.aicodex/config.toml` 的 `[mcp_server
 - 如果账号存在多个有效身份、多个渠道成员关系或无法唯一解析主身份，MCP 拒绝业务工具调用，并提示回到 V3 完成账号归属整理。
 - MCP 不接受工具参数中的 `userId`、`username`、`roleCode`、`regionId`、`partnerId`、`operatorId` 或数据范围覆盖项。
 - MCP 不信任 `x-v3-delivery-user`、V2令牌或客户端自报身份作为生产身份来源。
+- 对没有专用客户端的接入方，令牌验签后只接受 `issuer + subject` 到 V3 用户 UUID 的显式映射；令牌中的 `preferred_username`、`username`、`email`、手机号和姓名均不作为身份依据。
+- 映射缺失、重复、一对多、用户不存在、停用或锁定一律拒绝；每次工具调用均由 API 实时复核账号状态。
 
 ### 8.2 授权链
 
 ```text
 可信用户令牌有效
-→ 客户端已登记且启用
+→ 客户端标识有效；如配置附加客户端白名单则必须命中
+→ IAM 主体经显式映射落到唯一 V3 用户
 → 账号存在、未停用、未锁定
 → MCP接入权限和工具层默认授权通过
 → 工具所需业务读取权限通过
@@ -408,7 +412,7 @@ RedClaw 的界面字段最终会写入 `~/.aicodex/config.toml` 的 `[mcp_server
 3. 默认授权不替代原业务读取权限，不扩大数据范围，也不绕过字段权限。
 4. 用户没有对应业务权限时，工具不应出现在有效列表中，直接调用也必须拒绝。
 5. 新增加工具默认关闭，必须通过完整评审后才能加入默认开放集合。
-6. 客户端登记、账号状态、唯一主身份、总开关和工具停用仍是必要条件。
+6. 显式身份映射、账号状态、唯一主身份、总开关和工具停用仍是必要条件；固定客户端编号不是必要条件。
 
 ### 8.4 数据范围
 

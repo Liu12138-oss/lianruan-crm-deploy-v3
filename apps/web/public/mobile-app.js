@@ -212,6 +212,30 @@
     return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   }
 
+  /** 产品目录沿用桌面端 V2 兼容接口，保证模块、套餐、硬件和价格口径完全一致。 */
+  async function catalogRequest(path) {
+    let response;
+    try {
+      response = await fetch(`${window.API_BASE}/v2${path}`, {
+        headers: { Accept: 'application/json' },
+        credentials: 'include',
+        cache: 'no-store'
+      });
+    } catch (error) {
+      throw new Error('产品目录连接失败，请检查网络后重试');
+    }
+    let result = null;
+    try {
+      result = await response.json();
+    } catch (error) {
+      throw new Error(`产品目录响应异常（${response.status}）`);
+    }
+    if (!response.ok || result?.success === false) {
+      throw new Error(readErrorMessage(result?.error || result?.message, `产品目录请求失败（${response.status}）`));
+    }
+    return result?.data;
+  }
+
   function statusText(value) {
     return STATUS_TEXT[value] || value || '—';
   }
@@ -434,6 +458,24 @@
       const detailFormError = reactive({ followUp: '', convertOrder: '' });
       const registrationPicker = reactive({ keyword: '', items: [], selected: null, open: false, page: 1, pageSize: 10, total: 0, hasMore: false, loading: false, requestId: 0 });
       const companyPicker = reactive({ items: [], open: false, loading: false, filled: false, selectedName: '', filledCreditCode: '', filledIndustry: '', filledCity: '', requestId: 0 });
+      const quickQuote = reactive({
+        visible: false,
+        tab: '软件模块',
+        search: '',
+        endpoints: 120,
+        categoryId: '',
+        tree: [],
+        packages: [],
+        hardware: [],
+        selected: {},
+        quantityDrafts: {},
+        loading: false,
+        calculating: false,
+        error: '',
+        result: null
+      });
+      let quickQuoteTimer = null;
+      let quickQuoteRequestId = 0;
 
       const isPartnerScope = computed(() => scope.value === 'partner');
       const isAdminScope = computed(() => scope.value === 'admin');
@@ -452,10 +494,12 @@
       const navigation = computed(() => isPartnerScope.value ? [
         { path: '/partner/home', label: '工作台', icon: '⌂' }, { path: '/partner/opportunities', label: '商机', icon: '◉' },
         { path: '/partner/registrations', label: '客户', icon: '＋' }, { path: '/partner/quotes', label: '报价', icon: '¥' },
+        { path: 'quick-quote', label: '快速报价', icon: '⚡', action: 'quick-quote' },
         { path: '/me', label: '我的', icon: '◌' }
       ] : [
         { path: '/admin/home', label: '工作台', icon: '⌂' }, { path: '/admin/reviews', label: '审核', icon: '✓' },
         { path: '/admin/business', label: '业务', icon: '◉' }, { path: '/admin/partners', label: '渠道', icon: '◇' },
+        { path: 'quick-quote', label: '快速报价', icon: '⚡', action: 'quick-quote' },
         { path: '/me', label: '我的', icon: '◌' }
       ]);
 
@@ -525,6 +569,47 @@
       const selectedPartner = computed(() => detailItems.partner);
       const canAddFollowUp = computed(() => Boolean(isPartnerUser.value && selectedOpportunity.value));
       const quoteOpportunityOptions = computed(() => opportunities.value.filter(item => !['lost', 'won'].includes(item.status)));
+      const quickQuoteSelectedList = computed(() => Object.values(quickQuote.selected));
+      const quickQuoteSelectedKeys = computed(() => new Set(Object.keys(quickQuote.selected)));
+      const quickQuoteCurrentCategory = computed(() => (
+        quickQuote.tree.find(category => category.id === quickQuote.categoryId) || quickQuote.tree[0] || null
+      ));
+      const quickQuoteModules = computed(() => {
+        const term = quickQuote.search.trim().toLowerCase();
+        if (term) {
+          return quickQuote.tree.flatMap(category => (category.modules || []).flatMap(module => {
+            const features = (module.features || []).filter(feature =>
+              [feature.name, feature.productCode, module.name, category.name]
+                .join(' ')
+                .toLowerCase()
+                .includes(term)
+            );
+            return features.length
+              ? [{ ...module, categoryName: category.name, features }]
+              : [];
+          }));
+        }
+        const category = quickQuoteCurrentCategory.value;
+        return category
+          ? (category.modules || []).map(module => ({ ...module, categoryName: category.name, features: module.features || [] }))
+          : [];
+      });
+      const quickQuotePackages = computed(() => {
+        const term = quickQuote.search.trim().toLowerCase();
+        if (!term) return quickQuote.packages;
+        return quickQuote.packages.filter(item => [item.name, item.code, item.desc].join(' ').toLowerCase().includes(term));
+      });
+      const quickQuoteHardware = computed(() => {
+        const term = quickQuote.search.trim().toLowerCase();
+        if (!term) return quickQuote.hardware;
+        return quickQuote.hardware.filter(item => [item.name, item.model, item.desc].join(' ').toLowerCase().includes(term));
+      });
+      const quickQuotePriceBasis = computed(() => {
+        const context = quickQuote.result?.定价上下文;
+        if (!context) return '选择产品和数量后展示参考价';
+        return `${context.区域 || '全国默认价'} · ${context.渠道层级名称 || '无分销等级'}`;
+      });
+      const quickQuoteHasReference = computed(() => Boolean(quickQuote.result?.渠道价格参考));
       const selectedOrderStatus = computed(() => selectedOrder.value?.status || '');
       const availableOrderActions = computed(() => {
         const status = selectedOrderStatus.value;
@@ -705,7 +790,16 @@
         go(backMap[page.value] || defaultHome());
       }
 
+      function activateNavigation(item) {
+        if (item?.action === 'quick-quote') {
+          void openQuickQuote();
+          return;
+        }
+        go(item?.path);
+      }
+
       function isNavActive(item) {
+        if (item?.action === 'quick-quote') return false;
         if (item.path.endsWith('/home')) return page.value === 'home';
         if (item.path === '/partner/opportunities') return page.value.startsWith('opportunity');
         if (item.path === '/partner/registrations') return page.value.startsWith('registration');
@@ -1011,6 +1105,254 @@
         } finally {
           quoteFormLoading.value = false;
         }
+      }
+
+      function quickQuoteReadInteger(value, fallback = 1) {
+        const number = Number(value);
+        return Number.isFinite(number) && number > 0 ? Math.floor(number) : fallback;
+      }
+
+      function quickQuoteKey(type, id) {
+        return `${type}:${id}`;
+      }
+
+      function quickQuoteEndpointPriced(unit) {
+        return /端点|终端|点/.test(String(unit || ''));
+      }
+
+      async function loadQuickQuoteCatalog() {
+        if (quickQuote.loading || (quickQuote.tree.length || quickQuote.packages.length || quickQuote.hardware.length)) return;
+        quickQuote.loading = true;
+        quickQuote.error = '';
+        try {
+          const [treeResult, packageResult, hardwareResult] = await Promise.allSettled([
+            catalogRequest('/product-tree'),
+            catalogRequest('/packages'),
+            catalogRequest('/hardware')
+          ]);
+          if (treeResult.status === 'fulfilled') quickQuote.tree = Array.isArray(treeResult.value) ? treeResult.value : [];
+          if (packageResult.status === 'fulfilled') quickQuote.packages = Array.isArray(packageResult.value) ? packageResult.value : [];
+          if (hardwareResult.status === 'fulfilled') quickQuote.hardware = Array.isArray(hardwareResult.value) ? hardwareResult.value : [];
+          if ([treeResult, packageResult, hardwareResult].every(result => result.status === 'rejected')) {
+            quickQuote.error = '产品目录加载失败，请稍后重试';
+          }
+          quickQuote.categoryId = quickQuote.categoryId || quickQuote.tree[0]?.id || '';
+        } catch (error) {
+          quickQuote.error = error.message || '产品目录加载失败，请稍后重试';
+        } finally {
+          quickQuote.loading = false;
+        }
+      }
+
+      async function openQuickQuote() {
+        quickQuote.visible = true;
+        await loadQuickQuoteCatalog();
+      }
+
+      function closeQuickQuote() {
+        quickQuote.visible = false;
+        window.clearTimeout(quickQuoteTimer);
+        Object.values(quickQuote.selected).forEach(item => {
+          if (quickQuote.quantityDrafts[item.key] !== undefined) normalizeQuickQuoteQuantity(item);
+        });
+      }
+
+      function toggleQuickQuoteFeature(feature) {
+        if (!feature?.id) return;
+        const key = quickQuoteKey('软件', feature.id);
+        if (quickQuote.selected[key]) {
+          delete quickQuote.selected[key];
+          delete quickQuote.quantityDrafts[key];
+          return;
+        }
+        delete quickQuote.quantityDrafts[key];
+        quickQuote.selected[key] = {
+          key,
+          id: feature.id,
+          name: feature.name || '未命名功能',
+          type: '软件',
+          unit: feature.unit || '套',
+          endpointPriced: quickQuoteEndpointPriced(feature.unit),
+          quantity: null
+        };
+      }
+
+      function toggleQuickQuotePackage(item) {
+        if (!item?.id) return;
+        const key = quickQuoteKey('套餐', item.id);
+        if (quickQuote.selected[key]) {
+          delete quickQuote.selected[key];
+          delete quickQuote.quantityDrafts[key];
+          return;
+        }
+        delete quickQuote.quantityDrafts[key];
+        quickQuote.selected[key] = {
+          key,
+          id: item.id,
+          name: item.name || '未命名套餐',
+          type: '套餐',
+          unit: '套',
+          endpointPriced: false,
+          quantity: null
+        };
+      }
+
+      function toggleQuickQuoteHardware(item) {
+        if (!item?.id) return;
+        const key = quickQuoteKey('硬件', item.id);
+        if (quickQuote.selected[key]) {
+          delete quickQuote.selected[key];
+          delete quickQuote.quantityDrafts[key];
+          return;
+        }
+        delete quickQuote.quantityDrafts[key];
+        quickQuote.selected[key] = {
+          key,
+          id: item.id,
+          name: item.name || item.model || '未命名硬件',
+          type: '硬件',
+          unit: item.unit || '台',
+          endpointPriced: false,
+          quantity: 1
+        };
+      }
+
+      function quickQuoteFeatureSelected(feature) {
+        return quickQuoteSelectedKeys.value.has(quickQuoteKey('软件', feature?.id));
+      }
+
+      function quickQuotePackageSelected(item) {
+        return quickQuoteSelectedKeys.value.has(quickQuoteKey('套餐', item?.id));
+      }
+
+      function quickQuoteHardwareSelected(item) {
+        return quickQuoteSelectedKeys.value.has(quickQuoteKey('硬件', item?.id));
+      }
+
+      function quickQuoteModuleSelectedCount(module) {
+        return (module?.features || []).filter(quickQuoteFeatureSelected).length;
+      }
+
+      function toggleQuickQuoteModule(module) {
+        const features = module?.features || [];
+        const allSelected = features.length > 0 && quickQuoteModuleSelectedCount(module) === features.length;
+        features.forEach(feature => {
+          const selected = quickQuoteFeatureSelected(feature);
+          if (allSelected && selected) toggleQuickQuoteFeature(feature);
+          else if (!allSelected && !selected) toggleQuickQuoteFeature(feature);
+        });
+      }
+
+      function quickQuoteQuantityValue(item) {
+        const draft = quickQuote.quantityDrafts[item.key];
+        if (draft !== undefined) return draft;
+        return item.quantity ?? (item.endpointPriced ? quickQuote.endpoints : 1);
+      }
+
+      function updateQuickQuoteQuantity(item, event) {
+        const raw = String(event.target.value ?? '');
+        quickQuote.quantityDrafts[item.key] = raw;
+        if (!raw.trim()) {
+          item.quantity = null;
+          return;
+        }
+        const value = Number(raw);
+        if (!Number.isFinite(value) || value <= 0) {
+          item.quantity = null;
+          return;
+        }
+        item.quantity = Math.floor(value);
+        quickQuote.quantityDrafts[item.key] = String(item.quantity);
+      }
+
+      function normalizeQuickQuoteQuantity(item) {
+        delete quickQuote.quantityDrafts[item.key];
+        if (item.quantity === null && !item.endpointPriced) item.quantity = 1;
+      }
+
+      function removeQuickQuoteItem(item) {
+        if (!item?.key) return;
+        delete quickQuote.selected[item.key];
+        delete quickQuote.quantityDrafts[item.key];
+      }
+
+      function clearQuickQuoteSelection() {
+        Object.keys(quickQuote.selected).forEach(key => { delete quickQuote.selected[key]; });
+        Object.keys(quickQuote.quantityDrafts).forEach(key => { delete quickQuote.quantityDrafts[key]; });
+        quickQuote.result = null;
+        quickQuote.error = '';
+      }
+
+      function quickQuotePayload() {
+        const selected = quickQuoteSelectedList.value;
+        const packageMap = new Map(quickQuote.packages.map(item => [item.id, item]));
+        const selectedPackages = selected
+          .filter(item => item.type === '套餐')
+          .map(item => packageMap.get(item.id))
+          .filter(Boolean);
+        const zeroPricePackages = selectedPackages.filter(item => !Number(item.priceFixed));
+        const fixedPricePackageIds = selectedPackages
+          .filter(item => Number(item.priceFixed) > 0)
+          .map(item => item.id);
+        const packageFeatureIds = zeroPricePackages.flatMap(item => item.featureIds || []);
+        const productIds = [...new Set([
+          ...selected.filter(item => item.type === '软件').map(item => item.id),
+          ...fixedPricePackageIds,
+          ...packageFeatureIds
+        ])];
+        const hardwareQuantities = new Map(
+          selected
+            .filter(item => item.type === '硬件')
+            .map(item => [item.id, quickQuoteReadInteger(item.quantity, 1)])
+        );
+        zeroPricePackages.forEach(item => {
+          (item.hardwareIds || []).forEach(hardwareId => {
+            if (!hardwareQuantities.has(hardwareId)) hardwareQuantities.set(hardwareId, 1);
+          });
+        });
+        const itemQuantities = Object.fromEntries(
+          selected
+            .filter(item => item.type === '软件' && item.quantity !== null)
+            .map(item => [item.id, quickQuoteReadInteger(item.quantity, 1)])
+        );
+        return {
+          endpoints: quickQuoteReadInteger(quickQuote.endpoints, 1),
+          productIds,
+          hardwareItems: [...hardwareQuantities].map(([productId, quantity]) => ({ productId, quantity })),
+          itemQuantities
+        };
+      }
+
+      async function calculateQuickQuote() {
+        if (!quickQuoteSelectedList.value.length) {
+          quickQuote.result = null;
+          quickQuote.error = '';
+          quickQuote.calculating = false;
+          return;
+        }
+        const requestId = ++quickQuoteRequestId;
+        quickQuote.calculating = true;
+        quickQuote.error = '';
+        try {
+          const response = await mobileRequest('/quotes/quick-preview', {
+            method: 'POST',
+            body: quickQuotePayload()
+          });
+          if (requestId !== quickQuoteRequestId) return;
+          quickQuote.result = response?.data || null;
+        } catch (error) {
+          if (requestId !== quickQuoteRequestId) return;
+          quickQuote.result = null;
+          quickQuote.error = error.message || '快速报价试算失败，请稍后重试';
+        } finally {
+          if (requestId === quickQuoteRequestId) quickQuote.calculating = false;
+        }
+      }
+
+      function scheduleQuickQuotePreview() {
+        if (!quickQuote.visible) return;
+        window.clearTimeout(quickQuoteTimer);
+        quickQuoteTimer = window.setTimeout(() => { void calculateQuickQuote(); }, 300);
       }
 
       function toggleQuoteProduct(productId) {
@@ -1802,6 +2144,7 @@
         reviewRegistrations.value = [];
         reviewPartners.value = [];
         reviewAccounts.value = [];
+        quickQuote.visible = false;
         Object.values(pageMeta).forEach(meta => Object.assign(meta, { page: 1, pageSize: 20, total: 0, hasMore: false }));
         Object.values(reviewPageMeta).forEach(meta => Object.assign(meta, { page: 1, pageSize: 20, total: 0, hasMore: false }));
         if (showMessage) flash('已退出登录');
@@ -1811,6 +2154,7 @@
       let registrationPickerTimer = null;
       let companyPickerTimer = null;
       watch(() => [filters.keyword, filters.opportunityStage, filters.registrationStatus, businessType.value], reloadActiveCollection);
+      watch(() => [quickQuote.selected, quickQuote.endpoints], scheduleQuickQuotePreview, { deep: true });
       watch(page, reloadForRoute);
       watch(() => registrationPicker.keyword, () => {
         if (page.value !== 'opportunity-new') return;
@@ -1872,16 +2216,21 @@
         opportunities, registrations, quotes, orders, partners, pendingApprovals, reviewRegistrations, reviewPartners, reviewPendingAccounts,
         pageMeta, loading, reviewPageMeta, reviewLoading, reviewDialog, registrationForm, opportunityForm, followUpTypeOptions, followUpForm, quoteOrderForm, detailFormError, companyPicker,
         quoteCreateForm, quoteProducts, quotePreview, quoteFormError, quoteFormLoading, quoteOpportunityOptions, orderAction, availableOrderActions,
+        quickQuote, quickQuoteSelectedList, quickQuoteSelectedKeys, quickQuoteCurrentCategory, quickQuoteModules, quickQuotePackages,
+        quickQuoteHardware, quickQuotePriceBasis, quickQuoteHasReference,
         isPartnerScope, isAdminScope, isSuperAdmin, roleName, stageOptions, registrationStatusOptions, industries, businessTabs,
         navigation, page, pageTitle, showNavigation, showBack, pendingRegistrations, pendingRegistrationCount, messageItems, messageUnreadCount, messageLoading, messageError,
         pendingPartners, pendingAccounts, pendingApprovalCount, filteredOpportunities, filteredRegistrations, filteredQuotes,
         filteredOrders, filteredPartners, businessItems, businessCollectionKey, businessPageMeta, selectedOpportunity, selectedRegistration, selectedQuote, selectedOrder,
         selectedPartner, canAddFollowUp, canConvertSelectedQuote, selectedQuoteConvertedText, businessDetailType, selectedBusinessItem, reviewDialogRows,
-        chooseScope, backToScope, go, goBack, isNavActive, loadPageData, loadMessages, markAllMessagesRead, openMessage, loadMore, loadMoreReview, loadMoreApprovedRegistrations, login, logout,
+        chooseScope, backToScope, go, goBack, activateNavigation, isNavActive, loadPageData, loadMessages, markAllMessagesRead, openMessage, loadMore, loadMoreReview, loadMoreApprovedRegistrations, login, logout,
         submitRegistration, submitOpportunity, fillOpportunityFromRegistration, openOpportunityRegistrationPicker, hideOpportunityRegistrationPicker, selectOpportunityRegistration,
         submitFollowUp, submitQuoteConvertOrder, toggleQuoteProduct, previewNewQuote, submitNewQuote, openOrderAction, closeOrderAction, submitOrderAction,
         openRegistrationCompanyPicker, hideRegistrationCompanyPicker, selectRegistrationCompany, openPartnerDetail, openBusinessDetail, openAdminPartner,
         openRegistrationReview, openPartnerReview, openAccountReview, closeReview, prepareReject, approveReview,
+        openQuickQuote, closeQuickQuote, toggleQuickQuoteFeature, toggleQuickQuotePackage, toggleQuickQuoteHardware, quickQuoteFeatureSelected,
+        quickQuotePackageSelected, quickQuoteHardwareSelected, quickQuoteModuleSelectedCount, toggleQuickQuoteModule, quickQuoteQuantityValue,
+        updateQuickQuoteQuantity, normalizeQuickQuoteQuantity, removeQuickQuoteItem, clearQuickQuoteSelection,
         registrationPicker, detailMessage, saveDraft, clearDraft, statusClass, stageText: statusText, recordName, formatDate, formatDateTime, formatAmount
       };
     }

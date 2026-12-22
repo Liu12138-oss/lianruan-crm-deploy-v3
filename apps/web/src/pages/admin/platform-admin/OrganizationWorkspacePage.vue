@@ -3,6 +3,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
+import { 退出登录 } from "../../../api/auth-client.js";
 import {
   type 业务角色,
   type 任职,
@@ -86,6 +87,22 @@ import {
 import type { 指标项 } from "../../../components/war/types.js";
 import WarKpis from "../../../components/war/WarKpis.vue";
 import { 证书到期风险 } from "../../../features/certificate/certificate-state.js";
+import {
+  发证状态文本,
+  方向列表,
+  族名称,
+  等级列表,
+  等级文本,
+  认证族选项,
+} from "../../../features/certificate/certification-catalog.js";
+import {
+  查询产品大类,
+  查询产品套餐,
+  查询产品模块,
+  查询功能产品,
+  查询硬件产品,
+} from "../../../features/product/product-catalog-client.js";
+import { 登录用户名错误 } from "../../../shared/format/login-username.js";
 import { 联系电话错误 } from "../../../shared/format/phone.js";
 
 type 页面栏目 =
@@ -238,11 +255,20 @@ const 证书模板编辑弹窗打开 = ref(false);
 const 证书模板编辑表单 = reactive({
   id: "",
   templateName: "",
-  category: "",
+  certificationFamily: "after_sales",
+  certificationLevel: "LCSA",
+  directionCode: "1",
+  productFamily: "EPP",
+  certificationProductName: "",
+  isLegacy: false,
   issuerName: "",
-  validityMonths: undefined as number | undefined,
+  validityMonths: 24 as number | undefined,
+  products: [] as string[],
   rowVersion: 0,
 });
+const 证书产品选项 = ref<
+  Array<{ value: string; label: string; refType: string; refId: string; group: string }>
+>([]);
 
 const 账号列表 = ref<账号台账行[]>([]);
 const 新建用户弹窗打开 = ref(false);
@@ -266,7 +292,13 @@ const 编辑用户业务角色 = ref<成员业务角色[]>([]);
 const 编辑用户证书 = ref<成员证书[]>([]);
 const 编辑用户权限角色 = ref<权限角色[]>([]);
 const 泛微OA身份 = ref<泛微OA身份详情 | null>(null);
-const 基本信息表单 = reactive({ name: "", phone: "", email: "", status: "active" });
+const 基本信息表单 = reactive({
+  username: "",
+  name: "",
+  phone: "",
+  email: "",
+  status: "active",
+});
 const 泛微候选表单 = reactive<{
   externalSubject: string;
   externalUsername: string;
@@ -328,9 +360,13 @@ const 大区列表 = computed(() =>
         .map((区域) => ({ id: 区域.id, label: 区域.regionName })),
     })),
 );
-const 当前大区区域 = computed(
-  () => 大区列表.value.find((大区) => 大区.label === 新建用户表单.bigRegion)?.regions || [],
+const 新建用户区域分组 = computed(() =>
+  大区列表.value.filter(
+    (大区) =>
+      (!新建用户表单.bigRegion || 大区.label === 新建用户表单.bigRegion) && 大区.regions.length > 0,
+  ),
 );
+const 新建用户全部区域 = computed(() => 新建用户区域分组.value.flatMap((大区) => 大区.regions));
 const 新建用户需要区域 = computed(() => ["admin", "region_manager"].includes(新建用户表单.role));
 /**
  * 区域管理角色只能任职到已绑定正式区域的部门。
@@ -393,10 +429,55 @@ const 新建表单 = reactive({
   roleCategory: "other",
   templateCode: "",
   templateName: "",
-  templateCategory: "other",
+  certificationFamily: "after_sales",
+  certificationLevel: "LCSA",
+  directionCode: "1",
+  productFamily: "EPP",
+  certificationProductName: "",
+  isLegacy: false,
   issuerName: "",
-  validityMonths: undefined as number | undefined,
+  validityMonths: 24 as number | undefined,
+  products: [] as string[],
 });
+
+const 新建可用等级 = computed(() => 等级列表(新建表单.certificationFamily));
+const 新建可用方向 = computed(() => 方向列表(新建表单.certificationFamily));
+const 编辑可用等级 = computed(() => 等级列表(证书模板编辑表单.certificationFamily));
+const 编辑可用方向 = computed(() => 方向列表(证书模板编辑表单.certificationFamily));
+
+function 切换新建认证族(): void {
+  const 等级 = 新建可用等级.value[0] || "";
+  const 方向 = 新建可用方向.value[0];
+  新建表单.certificationLevel = 等级;
+  新建表单.directionCode = 方向?.code || "";
+  新建表单.productFamily = 方向?.productFamily || "";
+  新建表单.certificationProductName = 方向?.productName || "";
+}
+
+function 更新新建认证产品(): void {
+  const 方向 = 新建可用方向.value.find((项) => 项.code === 新建表单.directionCode);
+  新建表单.productFamily = 方向?.productFamily || 新建表单.productFamily;
+  新建表单.certificationProductName = 方向?.productName || "";
+}
+
+function 切换编辑认证族(): void {
+  const 等级 = 编辑可用等级.value[0] || "";
+  const 方向 = 编辑可用方向.value[0];
+  证书模板编辑表单.certificationLevel = 等级;
+  证书模板编辑表单.directionCode = 方向?.code || "";
+  证书模板编辑表单.productFamily = 方向?.productFamily || "";
+  证书模板编辑表单.certificationProductName = 方向?.productName || "";
+}
+
+function 更新编辑认证产品(): void {
+  const 方向 = 编辑可用方向.value.find((项) => 项.code === 证书模板编辑表单.directionCode);
+  证书模板编辑表单.productFamily = 方向?.productFamily || 证书模板编辑表单.productFamily;
+  证书模板编辑表单.certificationProductName = 方向?.productName || "";
+}
+
+function 方向名称(族: string, 编码: string): string {
+  return 方向列表(族).find((方向) => 方向.code === 编码)?.name || 编码;
+}
 
 const 当前栏目 = computed<页面栏目>(() => (路由.meta.组织栏目 as 页面栏目 | undefined) || "units");
 const 当前导航 = computed(
@@ -855,6 +936,7 @@ async function 加载页面() {
     成员证书列表.value = 证书.items;
     离职交接列表.value = 离职.items;
     区域列表.value = 区域.items;
+    await 加载证书产品选项();
     加载账号列表();
     await 加载外部身份映射();
     if (当前栏目.value === "access") await 加载权限范围();
@@ -882,6 +964,68 @@ async function 加载页面() {
   } finally {
     加载中.value = false;
   }
+}
+
+async function 加载证书产品选项(): Promise<void> {
+  try {
+    const [大类, 模块, 功能, 硬件, 套餐] = await Promise.all([
+      查询产品大类(),
+      查询产品模块(),
+      查询功能产品(),
+      查询硬件产品(),
+      查询产品套餐(),
+    ]);
+    证书产品选项.value = [
+      ...大类.map((项) => ({
+        value: `category:${项.id}`,
+        label: 项.name,
+        refType: "category",
+        refId: 项.id,
+        group: "产品大类",
+      })),
+      ...模块.map((项) => ({
+        value: `module:${项.id}`,
+        label: 项.name,
+        refType: "module",
+        refId: 项.id,
+        group: "产品模块",
+      })),
+      ...功能.map((项) => ({
+        value: `feature:${项.id}`,
+        label: 项.name,
+        refType: "feature",
+        refId: 项.id,
+        group: "产品功能",
+      })),
+      ...硬件.map((项) => ({
+        value: `hardware:${项.id}`,
+        label: 项.name,
+        refType: "hardware",
+        refId: 项.id,
+        group: "硬件产品",
+      })),
+      ...套餐.map((项) => ({
+        value: `package:${项.id}`,
+        label: 项.name,
+        refType: "package",
+        refId: 项.id,
+        group: "产品套餐",
+      })),
+    ];
+  } catch {
+    证书产品选项.value = [];
+  }
+}
+
+function 读取模板产品输入(values: string[]): Array<{ refType: string; refId: string }> {
+  return values
+    .map((值) => {
+      const 分隔位置 = 值.indexOf(":");
+      return 分隔位置 > 0
+        ? { refType: 值.slice(0, 分隔位置), refId: 值.slice(分隔位置 + 1) }
+        : null;
+    })
+    .filter((项): 项 is { refType: string; refId: string } => Boolean(项));
 }
 
 async function 加载外部身份映射(): Promise<void> {
@@ -1423,9 +1567,15 @@ function 重置新建表单() {
     roleCategory: "other",
     templateCode: "",
     templateName: "",
-    templateCategory: "other",
+    certificationFamily: "after_sales",
+    certificationLevel: "LCSA",
+    directionCode: "1",
+    productFamily: "EPP",
+    certificationProductName: "",
+    isLegacy: false,
     issuerName: "",
-    validityMonths: undefined,
+    validityMonths: 24,
+    products: [] as string[],
   });
 }
 
@@ -1458,9 +1608,22 @@ async function 提交新建() {
         {
           templateCode: 新建表单.templateCode,
           templateName: 新建表单.templateName,
-          category: 新建表单.templateCategory,
+          category:
+            新建表单.certificationFamily === "after_sales"
+              ? "post_sales"
+              : 新建表单.certificationFamily === "pre_sales"
+                ? "pre_sales"
+                : "other",
+          certificationFamily: 新建表单.certificationFamily,
+          certificationLevel: 新建表单.certificationLevel,
+          directionCode: 新建表单.directionCode,
+          directionName: 方向名称(新建表单.certificationFamily, 新建表单.directionCode),
+          productFamily: 新建表单.productFamily,
+          certificationProductName: 新建表单.certificationProductName,
+          isLegacy: 新建表单.isLegacy,
           issuerName: 新建表单.issuerName,
-          ...(新建表单.validityMonths ? { validityMonths: Number(新建表单.validityMonths) } : {}),
+          validityMonths: Number(新建表单.validityMonths || 24),
+          products: 读取模板产品输入(新建表单.products),
         },
         选项,
       );
@@ -1479,9 +1642,15 @@ async function 提交新建() {
 function 打开证书模板编辑(模板: 证书模板): void {
   证书模板编辑表单.id = 模板.id;
   证书模板编辑表单.templateName = 模板.templateName;
-  证书模板编辑表单.category = 模板.category || "other";
+  证书模板编辑表单.certificationFamily = 模板.certificationFamily || "after_sales";
+  证书模板编辑表单.certificationLevel = 模板.certificationLevel || "LCSA";
+  证书模板编辑表单.directionCode = 模板.directionCode || "1";
+  证书模板编辑表单.productFamily = 模板.productFamily || "EPP";
+  证书模板编辑表单.certificationProductName = 模板.certificationProductName || "";
+  证书模板编辑表单.isLegacy = Boolean(模板.isLegacy);
   证书模板编辑表单.issuerName = 模板.issuerName || "";
-  证书模板编辑表单.validityMonths = 模板.validityMonths || undefined;
+  证书模板编辑表单.validityMonths = 模板.validityMonths || 24;
+  证书模板编辑表单.products = (模板.products || []).map((产品) => `${产品.refType}:${产品.refId}`);
   证书模板编辑表单.rowVersion = Number(模板.rowVersion || 0);
   证书模板编辑弹窗打开.value = true;
 }
@@ -1498,11 +1667,25 @@ async function 保存证书模板(): Promise<void> {
       证书模板编辑表单.id,
       {
         templateName: 证书模板编辑表单.templateName.trim(),
-        category: 证书模板编辑表单.category.trim() || "other",
+        category:
+          证书模板编辑表单.certificationFamily === "after_sales"
+            ? "post_sales"
+            : 证书模板编辑表单.certificationFamily === "pre_sales"
+              ? "pre_sales"
+              : "other",
+        certificationFamily: 证书模板编辑表单.certificationFamily,
+        certificationLevel: 证书模板编辑表单.certificationLevel,
+        directionCode: 证书模板编辑表单.directionCode,
+        directionName: 方向名称(
+          证书模板编辑表单.certificationFamily,
+          证书模板编辑表单.directionCode,
+        ),
+        productFamily: 证书模板编辑表单.productFamily,
+        certificationProductName: 证书模板编辑表单.certificationProductName,
+        isLegacy: 证书模板编辑表单.isLegacy,
         issuerName: 证书模板编辑表单.issuerName.trim(),
-        ...(证书模板编辑表单.validityMonths
-          ? { validityMonths: Number(证书模板编辑表单.validityMonths) }
-          : {}),
+        validityMonths: Number(证书模板编辑表单.validityMonths || 24),
+        products: 读取模板产品输入(证书模板编辑表单.products),
       },
       { rowVersion: 证书模板编辑表单.rowVersion, 幂等键: 生成组织幂等键() },
     );
@@ -1598,8 +1781,13 @@ function 业务角色类别中文(类别: string): string {
     "—"
   );
 }
-function 证书类别中文(类别: string): string {
-  return 类别 || "—";
+function 证书产品文本(证书: 证书模板): string {
+  return (
+    (证书.products || [])
+      .map((产品) => 产品.name)
+      .filter(Boolean)
+      .join("、") || "—"
+  );
 }
 function 同步运行类型中文(类型: string): string {
   return { full: "全量", incremental: "增量" }[类型] || 类型 || "—";
@@ -1684,11 +1872,23 @@ async function 加载账号列表(): Promise<void> {
   }
 }
 async function 打开账号编辑(账号: 账号台账行 | null): Promise<void> {
-  const 目标 = 账号?.id
-    ? 账号
+  const 匹配账号 = 账号?.id
+    ? 账号列表.value.find((a) => a.id === String(账号.id))
     : 账号列表.value.find((a) => a.username === String(账号?.username || ""));
+  const 目标 = 匹配账号
+    ? {
+        ...匹配账号,
+        ...账号,
+        id: String(账号?.id || 匹配账号.id),
+        username: String(账号?.username || 匹配账号.username),
+        name: String(账号?.name || 匹配账号.name),
+        phone: String(账号?.phone || 匹配账号.phone || ""),
+        email: String(账号?.email || 匹配账号.email || ""),
+      }
+    : 账号;
   if (!目标) return;
   编辑用户.value = { ...目标, avatar: (目标.name || "?").slice(0, 1) };
+  基本信息表单.username = 目标.username || "";
   基本信息表单.name = 目标.name || "";
   基本信息表单.phone = 目标.phone || "";
   基本信息表单.email = 目标.email || "";
@@ -1878,17 +2078,53 @@ async function 保存基本信息(): Promise<void> {
     ElMessage.warning(电话错误);
     return;
   }
+  const 新用户名 = 基本信息表单.username.trim();
+  const 原用户名 = String(编辑用户.value.username || "").trim();
+  const 用户名已变更 = 新用户名 !== 原用户名;
+  if (用户名已变更) {
+    const 用户名错误 = 登录用户名错误(新用户名);
+    if (用户名错误) {
+      ElMessage.warning(用户名错误);
+      return;
+    }
+    try {
+      await ElMessageBox.confirm(
+        "登录用户名用于账号密码登录及 IAM、UniSDP 单点登录匹配。修改后请同步更新对应单点账号，否则单点登录可能失败。确认修改吗？",
+        "确认修改登录用户名",
+        {
+          confirmButtonText: "确认修改",
+          cancelButtonText: "取消",
+          type: "warning",
+        },
+      );
+    } catch {
+      return;
+    }
+  }
   提交中.value = true;
   try {
-    await 更新用户(编辑用户.value.id, {
+    const 基本信息载荷: 接口对象 = {
       name: 基本信息表单.name,
       phone: 基本信息表单.phone,
       email: 基本信息表单.email,
-    });
-    ElMessage.success("基本信息已保存。");
+    };
+    if (新用户名 || 原用户名) 基本信息载荷.username = 新用户名;
+    const 结果 = await 更新用户(编辑用户.value.id, 基本信息载荷);
+    编辑用户.value.username = 新用户名 || 编辑用户.value.username;
     编辑用户.value.name = 基本信息表单.name;
     编辑用户.value.phone = 基本信息表单.phone;
     编辑用户.value.email = 基本信息表单.email;
+    if ((结果 as Record<string, unknown>).requiresRelogin === true) {
+      ElMessage.success("登录用户名已修改，请使用新用户名重新登录。");
+      try {
+        await 退出登录();
+      } catch {
+        // 即使退出接口失败，本地页面会话也已清理，继续跳转登录页。
+      }
+      window.location.replace("/login?reason=username_changed");
+      return;
+    }
+    ElMessage.success("基本信息已保存。");
     await 加载账号列表();
     await 加载页面();
   } catch (error) {
@@ -2319,6 +2555,15 @@ watch(
   () => 新建用户表单.region,
   (区域名称) => {
     if (!新建用户需要区域.value || !区域名称) return;
+    const 选中区域 = 区域列表.value.find(
+      (区域) => 区域.regionLevel === "region" && 区域.regionName === 区域名称,
+    );
+    const 所属大区 = 选中区域
+      ? 大区列表.value.find((大区) => 大区.id === 选中区域.parentRegionId)
+      : null;
+    if (所属大区 && 新建用户表单.bigRegion !== 所属大区.label) {
+      新建用户表单.bigRegion = 所属大区.label;
+    }
     const 匹配部门 = 平铺组织列表.value.find(
       (组织) => Boolean(组织.regionId) && 组织.unitName === 区域名称,
     );
@@ -2349,8 +2594,13 @@ watch(当前栏目, (栏目) => {
 
 watch(
   () => 新建用户表单.bigRegion,
-  (大区, 旧大区) => {
-    if (大区 !== 旧大区) 新建用户表单.region = "";
+  (大区) => {
+    if (!新建用户需要区域.value || !大区 || !新建用户表单.region) return;
+    const 选中区域 = 区域列表.value.find(
+      (区域) => 区域.regionLevel === "region" && 区域.regionName === 新建用户表单.region,
+    );
+    const 所属大区 = 大区列表.value.find((当前大区) => 当前大区.id === 选中区域?.parentRegionId);
+    if (所属大区 && 所属大区.label !== 大区) 新建用户表单.region = "";
   },
 );
 
@@ -3074,21 +3324,58 @@ onBeforeUnmount(() => window.removeEventListener("resize", 按访问终端加载
           </div>
           <el-table :data="证书模板列表" empty-text="暂无证书模板数据">
             <el-table-column prop="templateName" label="模板名称" min-width="180" />
-            <el-table-column label="类别" min-width="140"
+            <el-table-column label="认证族" min-width="100"
               ><template #default="{ row }">{{
-                证书类别中文(row.category)
+                族名称(row.certificationFamily)
               }}</template></el-table-column
             >
+            <el-table-column label="等级" min-width="120"
+              ><template #default="{ row }">{{
+                等级文本(row.certificationLevel)
+              }}</template></el-table-column
+            >
+            <el-table-column label="认证产品" min-width="200"
+              ><template #default="{ row }">{{
+                row.certificationProductName || "—"
+              }}</template></el-table-column
+            >
+            <el-table-column label="产品族" min-width="100"
+              ><template #default="{ row }">{{
+                row.productFamily || "—"
+              }}</template></el-table-column
+            >
+            <el-table-column label="绑定产品" min-width="240">
+              <template #default="{ row }">
+                {{ 证书产品文本(row) }}
+              </template>
+            </el-table-column>
             <el-table-column label="状态" width="110"
               ><template #default="{ row }">{{
                 状态中文(row.statusCode)
               }}</template></el-table-column
             >
+            <el-table-column label="操作" width="100" fixed="right">
+              <template #default="{ row }">
+                <el-button v-if="可写" link type="primary" @click="打开证书模板编辑(row)">
+                  编辑
+                </el-button>
+              </template>
+            </el-table-column>
           </el-table>
           <h3>员工证书</h3>
           <el-table :data="成员证书列表" empty-text="暂无员工证书数据">
             <el-table-column prop="displayName" label="持有人" min-width="140" />
             <el-table-column prop="templateName" label="证书模板" min-width="180" />
+            <el-table-column label="等级" min-width="110"
+              ><template #default="{ row }">{{
+                等级文本(row.certificationLevel)
+              }}</template></el-table-column
+            >
+            <el-table-column label="发证状态" width="110"
+              ><template #default="{ row }">{{
+                发证状态文本(row.issueStatusCode)
+              }}</template></el-table-column
+            >
             <el-table-column label="颁发日" min-width="120"
               ><template #default="{ row }">{{
                 格式化时间(row.issuedOn)
@@ -3450,15 +3737,83 @@ onBeforeUnmount(() => window.removeEventListener("resize", 按访问终端加载
           <el-form-item label="模板名称" required
             ><el-input v-model="新建表单.templateName" autocomplete="off"
           /></el-form-item>
-          <el-form-item label="类别"
-            ><el-input v-model="新建表单.templateCategory" autocomplete="off"
-          /></el-form-item>
+          <el-form-item label="认证族" required>
+            <el-select
+              v-model="新建表单.certificationFamily"
+              class="组织全宽"
+              @change="切换新建认证族"
+            >
+              <el-option
+                v-for="族 in 认证族选项"
+                :key="族.value"
+                :label="族.label"
+                :value="族.value"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="认证等级" required>
+            <el-select v-model="新建表单.certificationLevel" class="组织全宽">
+              <el-option
+                v-for="等级 in 新建可用等级"
+                :key="等级"
+                :label="等级文本(等级)"
+                :value="等级"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="认证方向" required>
+            <el-select v-model="新建表单.directionCode" class="组织全宽" @change="更新新建认证产品">
+              <el-option
+                v-for="方向 in 新建可用方向"
+                :key="方向.code"
+                :label="方向.name"
+                :value="方向.code"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="认证产品">
+            <el-input
+              v-model="新建表单.certificationProductName"
+              placeholder="如 UniNAC网络准入控制系统"
+            />
+          </el-form-item>
+          <el-form-item label="产品族">
+            <el-select v-model="新建表单.productFamily" class="组织全宽">
+              <el-option label="EPP 端点安全" value="EPP" />
+              <el-option label="BS 边界安全" value="BS" />
+              <el-option label="CS 云安全" value="CS" />
+              <el-option label="EMM 企业移动化" value="EMM" />
+              <el-option label="国产化" value="国产化" />
+              <el-option label="N 系列" value="N系列" />
+              <el-option label="X 系列" value="X系列" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="历史方向级证书">
+            <el-switch v-model="新建表单.isLegacy" />
+          </el-form-item>
           <el-form-item label="颁发方"
             ><el-input v-model="新建表单.issuerName" autocomplete="off"
           /></el-form-item>
           <el-form-item label="默认有效月数"
             ><el-input-number v-model="新建表单.validityMonths" :min="1"
           /></el-form-item>
+          <el-form-item label="绑定产品（可选）">
+            <el-select
+              v-model="新建表单.products"
+              multiple
+              filterable
+              collapse-tags
+              class="组织全宽"
+              placeholder="选择产品大类、功能、硬件或套餐"
+            >
+              <el-option
+                v-for="产品 in 证书产品选项"
+                :key="产品.value"
+                :label="`${产品.group} · ${产品.label}`"
+                :value="产品.value"
+              />
+            </el-select>
+          </el-form-item>
         </template>
       </el-form>
       <template #footer
@@ -3479,14 +3834,86 @@ onBeforeUnmount(() => window.removeEventListener("resize", 按访问终端加载
         <el-form-item label="模板名称" required>
           <el-input v-model="证书模板编辑表单.templateName" maxlength="120" autocomplete="off" />
         </el-form-item>
-        <el-form-item label="类别">
-          <el-input v-model="证书模板编辑表单.category" maxlength="60" autocomplete="off" />
+        <el-form-item label="认证族" required>
+          <el-select
+            v-model="证书模板编辑表单.certificationFamily"
+            class="组织全宽"
+            @change="切换编辑认证族"
+          >
+            <el-option
+              v-for="族 in 认证族选项"
+              :key="族.value"
+              :label="族.label"
+              :value="族.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="认证等级" required>
+          <el-select v-model="证书模板编辑表单.certificationLevel" class="组织全宽">
+            <el-option
+              v-for="等级 in 编辑可用等级"
+              :key="等级"
+              :label="等级文本(等级)"
+              :value="等级"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="认证方向" required>
+          <el-select
+            v-model="证书模板编辑表单.directionCode"
+            class="组织全宽"
+            @change="更新编辑认证产品"
+          >
+            <el-option
+              v-for="方向 in 编辑可用方向"
+              :key="方向.code"
+              :label="方向.name"
+              :value="方向.code"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="认证产品">
+          <el-input
+            v-model="证书模板编辑表单.certificationProductName"
+            placeholder="如 UniNAC网络准入控制系统"
+          />
+        </el-form-item>
+        <el-form-item label="产品族">
+          <el-select v-model="证书模板编辑表单.productFamily" class="组织全宽">
+            <el-option label="EPP 端点安全" value="EPP" />
+            <el-option label="BS 边界安全" value="BS" />
+            <el-option label="CS 云安全" value="CS" />
+            <el-option label="EMM 企业移动化" value="EMM" />
+            <el-option label="国产化" value="国产化" />
+            <el-option label="N 系列" value="N系列" />
+            <el-option label="X 系列" value="X系列" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="历史方向级证书">
+          <el-switch v-model="证书模板编辑表单.isLegacy" />
         </el-form-item>
         <el-form-item label="颁发机构">
           <el-input v-model="证书模板编辑表单.issuerName" maxlength="120" autocomplete="off" />
         </el-form-item>
         <el-form-item label="默认有效月数">
           <el-input-number v-model="证书模板编辑表单.validityMonths" :min="1" :max="240" />
+        </el-form-item>
+        <el-form-item label="绑定产品（可选）">
+          <el-select
+            v-model="证书模板编辑表单.products"
+            multiple
+            filterable
+            collapse-tags
+            class="组织全宽"
+            placeholder="选择产品大类、功能、硬件或套餐"
+          >
+            <el-option
+              v-for="产品 in 证书产品选项"
+              :key="产品.value"
+              :label="`${产品.group} · ${产品.label}`"
+              :value="产品.value"
+            />
+          </el-select>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -3598,10 +4025,15 @@ onBeforeUnmount(() => window.removeEventListener("resize", 按访问终端加载
                 <label class="form-label required">负责区域</label>
                 <select v-model="新建用户表单.region" class="form-control">
                   <option value="">请选择负责区域</option>
-                  <option v-for="区域 in 当前大区区域" :key="区域.id" :value="区域.label">
-                    {{ 区域.label }}
-                  </option>
+                  <optgroup v-for="大区 in 新建用户区域分组" :key="大区.id" :label="大区.label">
+                    <option v-for="区域 in 大区.regions" :key="区域.id" :value="区域.label">
+                      {{ 区域.label }}
+                    </option>
+                  </optgroup>
                 </select>
+                <div v-if="新建用户需要区域 && !新建用户全部区域.length" class="form-hint">
+                  当前没有可用的有效区域，请先在组织架构中维护区域主数据。
+                </div>
               </div>
             </template>
             <div class="form-item">
@@ -3693,6 +4125,18 @@ onBeforeUnmount(() => window.removeEventListener("resize", 按访问终端加载
           <section class="组织抽屉区块">
             <h4>基本信息</h4>
             <div class="form-grid" style="grid-template-columns: 1fr 1fr">
+              <div class="form-item" style="grid-column: 1 / -1">
+                <label class="form-label">登录用户名</label
+                ><input
+                  v-model="基本信息表单.username"
+                  class="form-control"
+                  autocomplete="username"
+                />
+                <p class="组织说明文字" style="margin-top: 6px; margin-bottom: 0">
+                  用于账号密码登录及 IAM、UniSDP
+                  单点登录匹配；修改后请同步更新对应单点账号，否则单点登录可能失败。
+                </p>
+              </div>
               <div class="form-item">
                 <label class="form-label">姓名</label
                 ><input v-model="基本信息表单.name" class="form-control" />
@@ -4134,7 +4578,7 @@ onBeforeUnmount(() => window.removeEventListener("resize", 按访问终端加载
   flex: none;
   padding: 7px 12px;
   border-radius: 8px;
-  color: #4f6178;
+  color: #40536b;
   font-size: 11px;
 }
 .组织导航 a:hover,
@@ -4240,7 +4684,7 @@ onBeforeUnmount(() => window.removeEventListener("resize", 按访问终端加载
 .统一搜索项 small {
   overflow: hidden;
   max-width: 260px;
-  color: #8391a5;
+  color: #5f6f84;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -4359,7 +4803,7 @@ onBeforeUnmount(() => window.removeEventListener("resize", 按访问终端加载
   color: #172b4d;
 }
 .组织成员账号 {
-  color: #8391a5;
+  color: #5f6f84;
 }
 .组织成员概要 {
   display: grid;
@@ -4379,7 +4823,7 @@ onBeforeUnmount(() => window.removeEventListener("resize", 按访问终端加载
 }
 .组织成员概要 dt {
   flex: 0 0 auto;
-  color: #8391a5;
+  color: #5f6f84;
 }
 .组织成员概要 dd {
   margin: 0;
@@ -4399,7 +4843,7 @@ onBeforeUnmount(() => window.removeEventListener("resize", 按访问终端加载
   margin: 0;
   padding-top: 10px;
   border-top: 1px dashed #e6effa;
-  color: #8391a5;
+  color: #5f6f84;
 }
 .组织筛选栏 {
   display: flex;
@@ -4419,7 +4863,7 @@ onBeforeUnmount(() => window.removeEventListener("resize", 按访问终端加载
   padding: 10px 14px;
   border-radius: 10px;
   background: #f4f9ff;
-  color: #4f6178;
+  color: #40536b;
 }
 .外部身份统计 b {
   color: #1557d6;
@@ -4469,7 +4913,7 @@ onBeforeUnmount(() => window.removeEventListener("resize", 按访问终端加载
 }
 .组织抽屉头部 p {
   margin: 6px 0 0;
-  color: #8391a5;
+  color: #5f6f84;
 }
 .组织抽屉主体 {
   flex: 1;
@@ -4521,7 +4965,7 @@ onBeforeUnmount(() => window.removeEventListener("resize", 按访问终端加载
   justify-content: space-between;
   gap: 8px;
   margin-top: 6px;
-  color: #8391a5;
+  color: #5f6f84;
 }
 .组织抽屉空 {
   margin-bottom: 10px;
@@ -4529,7 +4973,7 @@ onBeforeUnmount(() => window.removeEventListener("resize", 按访问终端加载
   border: 1px dashed #dce7f3;
   border-radius: 10px;
   background: #fafbfc;
-  color: #8391a5;
+  color: #5f6f84;
   text-align: center;
 }
 .组织抽屉新增行 {
@@ -4542,7 +4986,7 @@ onBeforeUnmount(() => window.removeEventListener("resize", 按访问终端加载
 }
 .组织说明文字 {
   margin: 6px 0 0;
-  color: #8391a5;
+  color: #5f6f84;
 }
 @media (max-width: 900px) {
   .组织工作区 {

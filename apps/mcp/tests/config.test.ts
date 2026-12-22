@@ -76,4 +76,27 @@ describe("MCP配置", () => {
       ),
     ).toThrow("不允许公共缓存");
   });
+
+  it("非本地真实远程模式未配置显式身份映射时拒绝启动", () => {
+    expect(() =>
+      readMcpConfig(
+        {
+          NODE_ENV: "production",
+          V3_MCP_ENABLED: "true",
+          V3_MCP_TRANSPORT: "streamable-http",
+          V3_MCP_HTTP_ENABLED: "true",
+          V3_MCP_BIND_HOST: "0.0.0.0",
+          V3_MCP_ALLOW_INTERNAL_HTTP: "true",
+          V3_MCP_REAL_TOOLS_ENABLED: "true",
+          V3_MCP_API_BASE_URL: "http://api:3100/internal/mcp",
+          V3_MCP_SERVICE_KEY_FILE: "/tmp/mcp-private.pem",
+          V3_MCP_OAUTH_ISSUER: "https://iam.example.com",
+          V3_MCP_OAUTH_RESOURCE: "https://mcp.example.com/mcp",
+          V3_MCP_OAUTH_AUDIENCE: "https://mcp.example.com/mcp",
+          V3_MCP_OAUTH_JWKS_URL: "https://iam.example.com/jwks",
+        },
+        [],
+      ),
+    ).toThrow("显式身份映射文件");
+  });
 });

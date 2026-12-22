@@ -96,7 +96,7 @@ beforeAll(async () => {
   );
   渠道成员Id = 成员.rows[0]!.id;
   const 模板 = await 连接池.query<{ id: string }>(
-    "INSERT INTO org.certification_templates(template_code,template_name,category,status_code) VALUES($1,'测试证书','test','active') RETURNING id::text AS id",
+    "INSERT INTO org.certification_templates(template_code,template_name,category,status_code) VALUES($1,'测试证书','other','active') RETURNING id::text AS id",
     [前缀 + "_cert"],
   );
   证书模板Id = 模板.rows[0]!.id;
@@ -560,7 +560,7 @@ describe("组织架构 R02 渠道组织与证书业务角色解耦", () => {
   it("两个事务并发颁发同一证书时数据库只保留一份有效证书", async () => {
     const 后缀 = randomUUID();
     const 模板 = await 连接池.query<{ id: string }>(
-      "INSERT INTO org.certification_templates(template_code,template_name,category,status_code) VALUES($1,'并发证书测试','test','active') RETURNING id::text AS id",
+      "INSERT INTO org.certification_templates(template_code,template_name,category,status_code) VALUES($1,'并发证书测试','other','active') RETURNING id::text AS id",
       [前缀 + "_concurrent_cert_" + 后缀],
     );
     const 客户端一 = await 连接池.connect();

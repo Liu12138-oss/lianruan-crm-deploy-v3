@@ -22,6 +22,7 @@ business_service_list=(
   worker-message-maintenance
   worker-message-integration
   worker-order-preapproval
+  worker-internal-crm
 )
 
 all_service_list=(
@@ -33,6 +34,7 @@ all_service_list=(
   worker-message-maintenance
   worker-message-integration
   worker-order-preapproval
+  worker-internal-crm
   postgres
   redis-state
   redis-cache
@@ -42,6 +44,7 @@ compose_profile_args=(
   --profile message
   --profile message-external
   --profile order-preapproval
+  --profile internal-crm
 )
 
 显示帮助() {

@@ -14,6 +14,7 @@ import { createApp } from "vue";
 import { 安装业务会话同步监听, 校验页面会话有效 } from "./api/auth-client.js";
 import App from "./App.vue";
 import { 归一化Sdp网关入口, 是否跳过页面会话复核 } from "./router/entry-target.js";
+import { 同步固定模块地址 } from "./router/fixed-module-url.js";
 import { router } from "./router/index.js";
 
 归一化Sdp网关入口();
@@ -50,4 +51,7 @@ function 复核页面会话(强制 = false): void {
 
 window.addEventListener("pageshow", () => 复核页面会话());
 window.addEventListener("popstate", () => 复核页面会话(true));
-router.afterEach(() => 复核页面会话());
+router.afterEach((to) => {
+  同步固定模块地址(to.path, to.query, to.hash);
+  复核页面会话();
+});

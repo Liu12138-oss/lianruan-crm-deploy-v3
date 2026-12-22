@@ -10,23 +10,11 @@ function 文本(值: unknown): string {
   return 值 === undefined || 值 === null ? "" : String(值).trim();
 }
 
-function 有效下级编号(row: 阶段9记录): string[] {
-  const 下级 = 原始数据(row).childPartnerIds;
-  if (!Array.isArray(下级)) return [];
-  return 下级.map(文本).filter(Boolean);
-}
-
-/**
- * 分销层级以有效下级关系为最高优先级。
- * 历史数据中部分一级渠道的主档字段为 none，但关系表已有下级，不能因此丢失一级身份。
- */
+/** 分销层级只认渠道主档正式字段；存在下级关系不能反向推断为一级。 */
 export function 读取渠道分销层级(row: 阶段9记录): 渠道分销层级代码 {
-  if (有效下级编号(row).length) return "primary";
   const 原始 = 原始数据(row);
   const 主档层级 = 文本(原始.partnerLevel).toLowerCase();
   if (主档层级 === "primary" || 主档层级 === "secondary") return 主档层级;
-  const 兼容层级 = 文本(原始.level).toLowerCase();
-  if (兼容层级 === "primary" || 兼容层级 === "secondary") return 兼容层级;
   return "none";
 }
 

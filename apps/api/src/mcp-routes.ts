@@ -18,6 +18,16 @@ interface Mcp路由参数 {
 
 interface Mcp请求 extends Request {
   mcpPrincipal?: McpPrincipalAssertion;
+  mcpUser?: Mcp用户摘要;
+}
+
+interface Mcp用户摘要 {
+  user_id: string;
+  username: string;
+  display_name: string;
+  role_codes: string[];
+  region_name: string | null;
+  partner_name: string | null;
 }
 
 const 工具配置: Record<string, { module: 阶段9模块; source: string; detail: boolean }> = {
@@ -37,6 +47,7 @@ export function 创建Mcp路由(参数: Mcp路由参数): { router: Router; clos
   const pool = new Pool({ connectionString: 参数.databaseUrl, max: 4 });
   const router = createRouter();
   router.use(创建主体断言中间件(publicKey));
+  router.use(创建账号门禁中间件(pool));
 
   for (const [toolCode, config] of Object.entries(工具配置)) {
     router.post(`/${路径片段(toolCode)}`, async (req, res, next) => {
@@ -71,6 +82,31 @@ function 创建主体断言中间件(publicKey: crypto.KeyObject) {
   };
 }
 
+function 创建账号门禁中间件(pool: Pool) {
+  return async (req: Mcp请求, _res: Response, next: NextFunction) => {
+    const principal = req.mcpPrincipal;
+    if (!principal) {
+      next(new 应用错误("V3_MCP_PRINCIPAL_REQUIRED", "缺少MCP主体断言。", 401));
+      return;
+    }
+    try {
+      const user = await 读取用户摘要(pool, principal.sub);
+      if (!user) {
+        next(new 应用错误("V3_MCP_USER_NOT_FOUND", "当前MCP用户不存在或不可用。", 401));
+        return;
+      }
+      req.mcpUser = user;
+      next();
+    } catch (error) {
+      next(
+        error instanceof 应用错误
+          ? error
+          : new 应用错误("V3_MCP_USER_CHECK_UNAVAILABLE", "MCP账号状态校验失败，已拒绝调用。", 503),
+      );
+    }
+  };
+}
+
 async function 处理上下文请求(
   req: Mcp请求,
   res: Response,
@@ -81,7 +117,7 @@ async function 处理上下文请求(
   try {
     const principal = req.mcpPrincipal;
     if (!principal) throw new 应用错误("V3_MCP_PRINCIPAL_REQUIRED", "缺少MCP主体断言。", 401);
-    const row = await 读取用户摘要(pool, principal.sub);
+    const row = req.mcpUser;
     if (!row) throw new 应用错误("V3_MCP_USER_NOT_FOUND", "当前MCP用户不存在或不可用。", 401);
     const data = {
       requestId: req.requestId,
@@ -130,7 +166,10 @@ async function 处理工具请求(
   try {
     const principal = req.mcpPrincipal;
     if (!principal) throw new 应用错误("V3_MCP_PRINCIPAL_REQUIRED", "缺少MCP主体断言。", 401);
-    const user = 创建业务用户(req, principal);
+    const userSummary = req.mcpUser;
+    if (!userSummary)
+      throw new 应用错误("V3_MCP_USER_NOT_FOUND", "当前MCP用户不存在或不可用。", 401);
+    const user = 创建业务用户(req, userSummary);
     const data = config.detail
       ? await 读取详情输出(参数.service, config, user, req, toolCode)
       : await 读取列表输出(参数.service, config, user, req, toolCode);
@@ -238,27 +277,17 @@ function 读取列表查询(body: Record<string, unknown>): {
   };
 }
 
-function 创建业务用户(req: Request, principal: McpPrincipalAssertion): 当前业务用户 {
+function 创建业务用户(req: Request, user: Mcp用户摘要): 当前业务用户 {
   return {
     requestId: req.requestId,
-    userId: principal.sub,
-    username: principal.username,
-    displayName: principal.username,
+    userId: user.user_id,
+    username: user.username,
+    displayName: user.display_name,
     roleName: "MCP授权用户",
   };
 }
 
-async function 读取用户摘要(
-  pool: Pool,
-  userId: string,
-): Promise<{
-  user_id: string;
-  username: string;
-  display_name: string;
-  role_codes: string[];
-  region_name: string | null;
-  partner_name: string | null;
-} | null> {
+async function 读取用户摘要(pool: Pool, userId: string): Promise<Mcp用户摘要 | null> {
   const result = await pool.query<{
     user_id: string;
     username: string;
@@ -299,6 +328,7 @@ async function 写入审计(
   message: string,
 ): Promise<void> {
   try {
+    const actorUsername = (req as Mcp请求).mcpUser?.username || principal.username;
     await pool.query(
       `
       INSERT INTO audit.audit_logs(
@@ -310,7 +340,7 @@ async function 写入审计(
       [
         req.requestId,
         principal.sub,
-        principal.username,
+        actorUsername,
         `mcp.${toolCode}`,
         toolCode,
         resultCode,

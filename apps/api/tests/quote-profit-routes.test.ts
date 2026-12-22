@@ -44,15 +44,22 @@ describe("报价收益接口", () => {
       opportunity_id: string;
       feature_id: string;
       hardware_id: string;
+      region_manager_id: string;
     }>(
-      `SELECT o.id::text AS opportunity_id,f.id::text AS feature_id,h.id::text AS hardware_id
+      `SELECT o.id::text AS opportunity_id,f.id::text AS feature_id,h.id::text AS hardware_id,
+              rm.id::text AS region_manager_id
        FROM crm.opportunities o
        JOIN channel.partners p ON p.id=o.partner_id
        JOIN catalog.product_features f ON true
        JOIN catalog.product_modules m ON m.id=f.module_id
        JOIN catalog.product_categories c ON c.id=m.category_id AND c.category_code='CAT-LEP'
        JOIN catalog.hardware_products h ON h.hardware_code='LV-7050'
+       JOIN iam.users rm ON rm.region_id=o.region_id AND rm.status_code='active'
+       JOIN iam.user_roles rm_role ON rm_role.user_id=rm.id
+       JOIN iam.roles rm_role_def ON rm_role_def.id=rm_role.role_id
+        AND rm_role_def.status_code='active' AND rm_role_def.role_code='region_manager'
        WHERE o.region_id IS NOT NULL AND p.region_id=o.region_id
+         AND p.partner_level_code='primary'
          AND (
            f.list_price > 0
            OR EXISTS (
@@ -70,6 +77,10 @@ describe("报价收益接口", () => {
     商机编号 = 行.opportunity_id;
     功能编号 = 行.feature_id;
     硬件编号 = 行.hardware_id;
+    await pool.query(
+      `UPDATE crm.opportunities SET assigned_region_manager_user_id=$2::uuid WHERE id=$1::uuid`,
+      [商机编号, 行.region_manager_id],
+    );
   });
 
   afterAll(async () => {
@@ -324,7 +335,7 @@ describe("报价收益接口", () => {
         hardwareProductId,
         internalSaleCost: "500.00",
         annualWarrantyMaintenanceCost: null,
-        effectiveFrom: new Date().toISOString(),
+        effectiveFrom: new Date(Date.now() - 60_000).toISOString(),
         sourceReference: "自动化测试",
       })
       .expect(200);

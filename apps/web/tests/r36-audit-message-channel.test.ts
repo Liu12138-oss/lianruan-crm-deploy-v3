@@ -42,6 +42,14 @@ describe("R36 审计分类、消息返回与渠道环节", () => {
     expect(消息设置).not.toContain('文本(模板.eventCode, "—")');
   });
 
+  it("商机区管销售变更在审计详情中展示中文动作、区管名称与变更原因", async () => {
+    const 审计页 = await 读取("src/features/platform/AuditLogPage.vue");
+
+    expect(审计页).toContain('"opportunity.region_manager_changed": "商机区管销售变更"');
+    expect(审计页).toContain('assignedRegionManagerName: "区管销售"');
+    expect(审计页).toContain('changeReason: "变更原因"');
+  });
+
   it("渠道商页用六环节替代阶段条，并展示活跃度、业务能力与原厂资质", async () => {
     const 渠道页 = await 读取("src/features/channel/ChannelListPage.vue");
 
@@ -57,6 +65,12 @@ describe("R36 审计分类、消息返回与渠道环节", () => {
     }
     expect(渠道页).toContain("持续运营阶段");
     expect(渠道页).toContain("活跃度（当年）");
+    expect(渠道页).toContain("1 单记 1 分");
+    expect(渠道页).toContain("满分 10 分");
+    expect(渠道页).toContain("满分");
+    expect(渠道页).toContain("活跃度满分");
+    expect(渠道页).not.toContain("1 单 = 1%");
+    expect(渠道页).not.toContain("1 单记 1 份");
     expect(渠道页).toContain("客单价");
     expect(渠道页).toContain("原厂资质");
     expect(渠道页).toContain("cooperationSteps");

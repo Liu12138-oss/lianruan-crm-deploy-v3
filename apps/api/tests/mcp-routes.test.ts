@@ -6,8 +6,9 @@ import path from "node:path";
 import { 创建测试环境变量 } from "@lianruan/testing";
 import { Pool } from "pg";
 import request from "supertest";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { 业务数据服务 } from "../src/business-store.js";
 import { 创建应用 } from "../src/index.js";
 
 const 临时目录列表: string[] = [];
@@ -52,7 +53,7 @@ describe("MCP内部只读接口", () => {
     const requestId = "mcp-internal-context-001";
     const assertion = 签发断言(私钥, {
       sub: principal.id,
-      username: principal.username,
+      username: "令牌自报名称不可信",
       clientId: "redclaw-local",
       requestId,
     });
@@ -91,6 +92,50 @@ describe("MCP内部只读接口", () => {
       .send({})
       .expect(401);
     expect(响应.body.error.code).toBe("V3_MCP_PRINCIPAL_INVALID");
+  });
+
+  it("停用账号在进入业务查询前被拒绝", async () => {
+    const { 公钥文件, 私钥 } = 创建密钥文件();
+    const pool = new Pool({ connectionString: 创建测试环境变量().DATABASE_URL });
+    const 用户编号 = crypto.randomUUID();
+    const 用户名 = `mcp-disabled-${Date.now()}`;
+    await pool.query(
+      "INSERT INTO iam.users(id, username, display_name, status_code) VALUES($1::uuid, $2, $3, 'disabled')",
+      [用户编号, 用户名, "MCP停用账号测试"],
+    );
+    const 查询列表 = vi.fn(async () => {
+      throw new Error("停用账号不应进入业务查询。");
+    });
+    try {
+      const app = 创建应用({
+        env: 创建测试环境变量({
+          V3_MCP_API_ENABLED: "true",
+          V3_MCP_API_PUBLIC_KEY_FILE: 公钥文件,
+        }),
+        businessService: { 查询列表 } as unknown as 业务数据服务,
+      });
+      应用列表.push(app);
+      const requestId = "mcp-internal-disabled-001";
+      const assertion = 签发断言(私钥, {
+        sub: 用户编号,
+        username: 用户名,
+        clientId: "redclaw-local",
+        requestId,
+      });
+
+      const 响应 = await request(app)
+        .post("/internal/mcp/products/search")
+        .set("x-request-id", requestId)
+        .set("x-v3-mcp-principal", assertion)
+        .send({})
+        .expect(401);
+
+      expect(响应.body.error.code).toBe("V3_MCP_USER_NOT_FOUND");
+      expect(查询列表).not.toHaveBeenCalled();
+    } finally {
+      await pool.query("DELETE FROM iam.users WHERE id = $1::uuid", [用户编号]);
+      await pool.end();
+    }
   });
 });
 

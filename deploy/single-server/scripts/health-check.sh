@@ -173,4 +173,40 @@ else
   echo "订单预审任务未启用，跳过订单预审任务检查。"
 fi
 
+internal_crm_business_enabled="$(读取配置 INTERNAL_CRM_SYNC_ENABLED)"
+internal_crm_directory_enabled="$(读取配置 INTERNAL_CRM_DIRECTORY_SYNC_ENABLED)"
+if [ "${internal_crm_business_enabled}" = "true" ] || [ "${internal_crm_directory_enabled}" = "true" ]; then
+  internal_crm_base_url="$(读取配置 INTERNAL_CRM_BASE_URL)"
+  internal_crm_username="$(读取配置 INTERNAL_CRM_USERNAME)"
+  internal_crm_password="$(读取配置 INTERNAL_CRM_PASSWORD)"
+  internal_crm_credential_key="$(读取配置 INTERNAL_CRM_CREDENTIAL_ENCRYPTION_KEY)"
+  if [ -z "${internal_crm_base_url}" ]; then
+    echo "内部 CRM 同步或用户目录同步已启用但未配置 INTERNAL_CRM_BASE_URL。" >&2
+    exit 1
+  fi
+  if { [ -z "${internal_crm_username}" ] || [ -z "${internal_crm_password}" ]; } && [ -z "${internal_crm_credential_key}" ]; then
+    echo "内部 CRM 同步或用户目录同步已启用但未配置环境变量账号，且未配置 INTERNAL_CRM_CREDENTIAL_ENCRYPTION_KEY。" >&2
+    exit 1
+  fi
+  internal_crm_table_exists="$(docker compose exec -T postgres psql -X -tAc "SELECT to_regclass('integration.internal_crm_sync_records') IS NOT NULL AND to_regclass('integration.internal_crm_sync_settings') IS NOT NULL AND to_regclass('integration.internal_crm_directory_users') IS NOT NULL" -U lianruan_app -d lianruan_crm_v3 2>/dev/null || true)"
+  if [ "${internal_crm_table_exists}" != "t" ]; then
+    echo "内部 CRM 同步或用户目录同步已启用但同步数据表尚未迁移。" >&2
+    exit 1
+  fi
+  internal_crm_container_id="$(docker compose --profile internal-crm ps -q worker-internal-crm 2>/dev/null || true)"
+  if [ -z "${internal_crm_container_id}" ]; then
+    echo "内部 CRM 同步或用户目录同步已启用但容器未运行。" >&2
+    exit 1
+  fi
+  internal_crm_state="$(docker inspect -f '{{.State.Status}}' "${internal_crm_container_id}" 2>/dev/null || true)"
+  internal_crm_health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}未配置{{end}}' "${internal_crm_container_id}" 2>/dev/null || true)"
+  if [ "${internal_crm_state}" != "running" ] || { [ "${internal_crm_health}" != "healthy" ] && [ "${internal_crm_health}" != "未配置" ]; }; then
+    echo "内部 CRM 同步容器状态异常：状态=${internal_crm_state:-未知}，健康=${internal_crm_health:-未知}" >&2
+    exit 1
+  fi
+  echo "内部 CRM 任务容器健康检查通过（业务同步=${internal_crm_business_enabled}，用户目录同步=${internal_crm_directory_enabled}）。"
+else
+  echo "内部 CRM 同步任务未启用，跳过内部 CRM 同步容器检查。"
+fi
+
 echo "阶段9健康检查通过。"

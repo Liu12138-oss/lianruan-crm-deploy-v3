@@ -1812,7 +1812,13 @@ async function 查找并校验用户(
   if (数据库用户 && (await 校验密码(password, 数据库用户.passwordHash))) return 数据库用户;
   const 应急用户 =
     配置.users.find((项) => 项.username.toLowerCase() === username.toLowerCase()) || null;
-  if (应急用户 && (await 校验密码(password, 应急用户.passwordHash))) return 应急用户;
+  if (应急用户 && (await 校验密码(password, 应急用户.passwordHash))) {
+    // 应急账号仍按配置密码登录，但会话必须继承数据库账号的授权版本，
+    // 否则写操作会被账号守卫判定为“授权已变化”而全部返回 401。
+    return 是有效授权版本(数据库用户?.authorizationVersion)
+      ? { ...应急用户, authorizationVersion: 数据库用户!.authorizationVersion }
+      : 应急用户;
+  }
   return null;
 }
 
@@ -1936,6 +1942,20 @@ async function 查询数据库用户行(
   limit: 1 | 2,
 ): Promise<数据库用户行[]> {
   if (!配置.pool) return [];
+  const 能力结果 = await 配置.pool.query<{ has_data_scope_bindings: boolean }>(
+    `SELECT to_regclass('iam.data_scope_bindings') IS NOT NULL AS has_data_scope_bindings`,
+  );
+  const 数据范围查询 =
+    能力结果.rows[0]?.has_data_scope_bindings === true
+      ? `
+          (
+            SELECT array_agg(DISTINCT d.scope_type || ':' || COALESCE(d.scope_ref_id::text, ''))
+            FROM iam.data_scope_bindings d
+            WHERE d.role_id IN (SELECT ur3.role_id FROM iam.user_roles ur3 WHERE ur3.user_id = u.id)
+              AND d.status_code = 'active'
+          )
+        `
+      : "ARRAY[]::text[]";
   const result = await 配置.pool.query<数据库用户行>(
     `
     SELECT
@@ -1986,12 +2006,7 @@ async function 查询数据库用户行(
         ARRAY[]::text[]
       ) AS permission_codes,
       COALESCE(
-        (
-          SELECT array_agg(DISTINCT d.scope_type || ':' || COALESCE(d.scope_ref_id::text, ''))
-          FROM iam.data_scope_bindings d
-          WHERE d.role_id IN (SELECT ur3.role_id FROM iam.user_roles ur3 WHERE ur3.user_id = u.id)
-            AND d.status_code = 'active'
-        ),
+        ${数据范围查询},
         ARRAY[]::text[]
       ) AS scope_items,
       u.phone,

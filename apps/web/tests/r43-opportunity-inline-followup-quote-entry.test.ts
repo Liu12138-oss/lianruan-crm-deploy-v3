@@ -12,6 +12,22 @@ async function 读取(路径: string): Promise<string> {
 }
 
 describe("R43 商机直接跟进与报价弹窗", () => {
+  it("商机阶段可选任意阶段，一级渠道商可选待定", async () => {
+    const [跟进表单, 新建商机页] = await Promise.all([
+      读取("src/features/opportunity/OpportunityFollowupForm.vue"),
+      读取("src/features/opportunity/OpportunityCreatePage.vue"),
+    ]);
+
+    expect(跟进表单).toContain(".filter((阶段) => 阶段.键 !== 当前键)");
+    expect(跟进表单).toContain(".filter((状态) => 状态.键 !== 当前键)");
+    expect(跟进表单).not.toContain("当前序号 + 1");
+
+    expect(新建商机页).not.toContain("const 需要一级渠道");
+    expect(新建商机页).not.toContain('"一级渠道商已选择"');
+    expect(新建商机页).toContain('<option value="">待定</option>');
+    expect(新建商机页).toContain("暂时无法确定一级渠道商时可选择“待定”");
+  });
+
   it("商机详情可直接填写跟进，并按阶段展示完整沟通内容", async () => {
     const [商机页, 跟进表单] = await Promise.all([
       读取("src/features/opportunity/OpportunityCenterPage.vue"),
@@ -152,7 +168,7 @@ describe("R43 商机直接跟进与报价弹窗", () => {
     expect(主题样式).toContain("font-weight: 700;");
     expect(排版锁定).toContain(".v2-桌面布局 .v2-顶部业务导航 .v2-一级导航");
     expect(排版锁定).toMatch(
-      /\.v2-桌面布局 \.v2-顶部业务导航 \.v2-一级导航项 span[\s\S]*?font-size: 11px !important;/,
+      /\.v2-桌面布局 \.v2-顶部业务导航 \.v2-一级导航项 span[\s\S]*?font-size: 12px !important;/,
     );
   });
 });

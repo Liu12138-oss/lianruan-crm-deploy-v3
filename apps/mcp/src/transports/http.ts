@@ -22,7 +22,7 @@ export async function 启动Http服务(config: McpConfig): Promise<RunningMcpHtt
   const handler = createMcpHandler(
     (ctx) => createMcpServer(config, resolveMcpPrincipal(config, ctx.authInfo)),
     {
-      legacy: "reject",
+      legacy: "stateless",
       onerror(error) {
         console.error(`[mcp] HTTP处理错误：${error.message}`);
       },
@@ -108,8 +108,9 @@ export async function 启动Http服务(config: McpConfig): Promise<RunningMcpHtt
           写入拒绝响应(res, 403, "MCP_CLIENT_NOT_ALLOWED", "当前MCP客户端未获授权。");
           return;
         }
+        const userId = 读取Auth文本(authInfo, "userId");
         const username = 读取Auth文本(authInfo, "username");
-        if (!是允许的用户(config, username)) {
+        if (!是允许的用户(config, userId, username)) {
           写入拒绝响应(res, 403, "MCP_USER_NOT_ALLOWED", "当前账号未获MCP接入权限。");
           return;
         }
@@ -153,13 +154,18 @@ export async function 启动Http服务(config: McpConfig): Promise<RunningMcpHtt
 }
 
 function 是允许的客户端(config: McpConfig, authInfo: AuthInfo): boolean {
-  return config.allowedClientIds.length > 0 && config.allowedClientIds.includes(authInfo.clientId);
+  if (config.allowedClientIds.length === 0) return authInfo.extra?.identityMapped === true;
+  return config.allowedClientIds.includes(authInfo.clientId);
 }
 
-function 是允许的用户(config: McpConfig, username: string): boolean {
-  if (!username) return false;
-  if (config.deniedUsers.includes(username)) return false;
-  return config.allowedUsers === "*" || config.allowedUsers.includes(username);
+function 是允许的用户(config: McpConfig, userId: string, username: string): boolean {
+  if (!userId && !username) return false;
+  if (config.deniedUsers.includes(userId) || config.deniedUsers.includes(username)) return false;
+  return (
+    config.allowedUsers === "*" ||
+    config.allowedUsers.includes(userId) ||
+    config.allowedUsers.includes(username)
+  );
 }
 
 function 读取Auth文本(authInfo: AuthInfo, key: string): string {

@@ -8,6 +8,7 @@ target_platform="${V3_PLATFORM:-linux/amd64}"
 node_image="${V3_NODE_IMAGE:-node:22.13.1-bookworm-slim}"
 nginx_image="${V3_NGINX_IMAGE:-nginx:1.27-alpine}"
 web_fallback_enabled="${V3_WEB_FALLBACK_ENABLED:-1}"
+web_situation_awareness_enabled="${VITE_SITUATION_AWARENESS_ENABLED:-true}"
 build_commit="${V3_BUILD_COMMIT:-$(git -C "${project_root}" rev-parse --short HEAD 2>/dev/null || echo local)}"
 build_time="${V3_BUILD_TIME:-$(date -u '+%Y-%m-%dT%H:%M:%SZ')}"
 
@@ -17,6 +18,7 @@ echo "平台：${target_platform}"
 echo "Node基础镜像：${node_image}"
 echo "Nginx基础镜像：${nginx_image}"
 echo "Web镜像应急构建：${web_fallback_enabled}"
+echo "态势感知前端开关：${web_situation_awareness_enabled}"
 echo "提交：${build_commit}"
 echo "时间：${build_time}"
 
@@ -63,6 +65,7 @@ if ! docker build \
   --build-arg "TARGET_PLATFORM=${target_platform}" \
   --build-arg "NODE_IMAGE=${node_image}" \
   --build-arg "NGINX_IMAGE=${nginx_image}" \
+  --build-arg "VITE_SITUATION_AWARENESS_ENABLED=${web_situation_awareness_enabled}" \
   --label "org.opencontainers.image.title=联软CRM V3 Nginx" \
   --label "org.opencontainers.image.version=${version_tag}" \
   --label "org.opencontainers.image.revision=${build_commit}" \
@@ -76,7 +79,7 @@ if ! docker build \
   fi
 
   echo "Web镜像标准构建失败，开始使用Nginx容器基底应急构建。"
-  npm --workspace @lianruan/web run build
+  VITE_SITUATION_AWARENESS_ENABLED="${web_situation_awareness_enabled}" npm --workspace @lianruan/web run build
 
   web_container_name="lianruan-crm-v3-web-build-tmp"
   docker rm -f "${web_container_name}" >/dev/null 2>&1 || true

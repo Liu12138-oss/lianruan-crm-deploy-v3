@@ -38,6 +38,7 @@ export function 证书到期风险(
   当前毫秒 = Date.now(),
 ): 证书到期风险等级 {
   if (证书.statusCode === "revoked") return "已撤销";
+  if (证书.statusCode === "expired") return "已过期";
   if (!证书.expiresOn) return "无到期日";
   const 剩余天数 = 证书剩余自然日(证书.expiresOn, 当前毫秒);
   if (剩余天数 === null) return "日期异常";

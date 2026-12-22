@@ -6,6 +6,10 @@ declare module "*.vue" {
   export default component;
 }
 
+interface ImportMetaEnv {
+  readonly VITE_SITUATION_AWARENESS_ENABLED?: string;
+}
+
 // admin.html 通过 <script src="libs/xlsx.full.min.js"> 提供全局 XLSX（SheetJS 0.18.5）
 declare const XLSX: {
   read(

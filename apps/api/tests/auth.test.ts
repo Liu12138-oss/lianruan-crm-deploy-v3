@@ -87,6 +87,18 @@ function 模拟区域管理员数据库查询(): void {
   });
 }
 
+function 读取登录响应中的授权版本(res: request.Response): number | undefined {
+  const 原始 = res.headers["set-cookie"];
+  const cookies = Array.isArray(原始) ? 原始 : 原始 ? [原始] : [];
+  const line = cookies.find((项) => 项.startsWith("lianruan_crm_v3_session="));
+  if (!line) return undefined;
+  const token = decodeURIComponent(line.split(";")[0]!.slice("lianruan_crm_v3_session=".length));
+  const payload = JSON.parse(
+    Buffer.from(token.split(".")[0]!, "base64url").toString("utf8"),
+  ) as { authorizationVersion?: number };
+  return payload.authorizationVersion;
+}
+
 beforeEach(() => {
   清理账号登录失败限流用于测试();
 });
@@ -114,6 +126,47 @@ describe("交付验收登录接口", () => {
     expect(me.body.data.user.username).toBe("delivery_admin");
     expect(me.body.data.pageSession.user.username).toBe("delivery_admin");
     expect(me.body.data.mobileSession.user.username).toBe("delivery_admin");
+  });
+
+  it("数据库密码不一致时应急账号登录继承数据库授权版本", async () => {
+    vi.spyOn(Pool.prototype, "query").mockImplementation(async (...args: unknown[]) => {
+      const sql = String(args[0] || "");
+      const params = args[1] as unknown[] | undefined;
+      if (String(params?.[0] || "") === "chenyiming" && sql.includes("password_hash")) {
+        return {
+          rows: [
+            {
+              ...区域管理员数据库行,
+              password_hash: 创建密码散列("数据库中的另一个密码", Buffer.from("fedcba9876543210")),
+              authorization_version: 9,
+            },
+          ],
+        } as never;
+      }
+      return { rows: [] } as never;
+    });
+    const 应急环境 = 创建测试环境变量({
+      DATABASE_URL: "postgres://mock/mock",
+      V3_DELIVERY_AUTH_ENABLED: "true",
+      V3_DELIVERY_AUTH_COOKIE_SECURE: "false",
+      V3_DELIVERY_AUTH_USERS_JSON: JSON.stringify([
+        {
+          username: "chenyiming",
+          displayName: "陈一鸣",
+          roleName: "区域管理员",
+          passwordHash: 密码散列,
+          defaultPath: "/unified",
+          allowedPaths: ["/unified", "/admin", "/partner", "/mobile"],
+        },
+      ]),
+    });
+    const app = 创建应用({ env: 应急环境 });
+    const login = await request(app)
+      .post("/api/auth/login")
+      .send({ username: "chenyiming", password: "LrCRM@2026!" })
+      .expect(200);
+    expect(login.body.success).toBe(true);
+    expect(读取登录响应中的授权版本(login)).toBe(9);
   });
 
   it("密码错误时返回中文错误", async () => {

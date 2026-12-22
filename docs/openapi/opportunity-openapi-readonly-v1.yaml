@@ -1,0 +1,731 @@
+openapi: 3.0.3
+info:
+  title: 联软 CRM 商机只读 OpenAPI
+  version: 1.0.0
+  description: |
+    外部系统按需读取商机全量或增量数据，并读取单条商机详情。
+    接口只读，不写回商机、跟进、阶段、负责人或任何业务数据。
+    稳定字段位于 `商机联动`；兼容字段 `原始数据` 可能包含最近 100 条跟进正文和附件元数据，新系统禁止依赖。
+    权威说明以 Markdown 文档 `docs/opportunity-openapi-readonly-integration.md` 为准。
+servers:
+  - url: https://crm.example.com/api/open/v1
+    description: 示例环境；实际地址以 CRM 部署地址为准
+tags:
+  - name: 认证
+    description: OpenAPI Client 令牌签发与身份查询
+  - name: 商机
+    description: 商机只读列表和详情
+paths:
+  /auth/token:
+    post:
+      tags: [认证]
+      summary: 获取 OpenAPI 访问令牌
+      description: 使用 AppKey 和 AppSecret 换取 Bearer 令牌，有效期 7200 秒。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TokenRequest"
+      responses:
+        "200":
+          description: 令牌签发成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenSuccessResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /auth/me:
+    get:
+      tags: [认证]
+      summary: 查询当前 OpenAPI Client 身份
+      description: 返回当前令牌对应的 Client、AppKey、绑定用户和授权资源，可用于启动自检。
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: 身份查询成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IdentitySuccessResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /opportunities:
+    get:
+      tags: [商机]
+      summary: 分页读取商机列表
+      description: |
+        不传时间条件时执行全量分页；传 updatedAfter 或 updatedBefore 时按商机更新时间增量读取。
+        updatedAfter 包含边界，updatedBefore 不包含边界。
+        调用方必须获得 `opportunities` 资源授权，并受 Client 绑定用户的商机数据范围限制。
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/UpdatedAfter"
+        - $ref: "#/components/parameters/UpdatedBefore"
+        - $ref: "#/components/parameters/Keyword"
+        - $ref: "#/components/parameters/Status"
+        - $ref: "#/components/parameters/Region"
+        - $ref: "#/components/parameters/PartnerId"
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: 商机分页读取成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpportunityListSuccessResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /opportunities/{id}:
+    get:
+      tags: [商机]
+      summary: 读取单条商机详情
+      description: |
+        `id` 支持商机数据库 UUID、商机业务编号和 V2 历史来源编号。
+        商机不存在、不可见或超出绑定账号数据范围时统一返回 404。
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/OpportunityId"
+      responses:
+        "200":
+          description: 商机详情读取成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OpportunityDetailSuccessResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    Page:
+      name: page
+      in: query
+      required: false
+      description: 页码，从 1 开始，默认 1。
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: pageSize
+      in: query
+      required: false
+      description: 每页条数，默认 20，最大 100。
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    UpdatedAfter:
+      name: updatedAfter
+      in: query
+      required: false
+      description: 商机更新时间下界，包含边界。必须是带时区的 RFC 3339 / ISO 8601 时间；URL 中的 `+` 必须编码为 `%2B`。
+      schema:
+        type: string
+        format: date-time
+        example: "2026-11-10T00:00:00+08:00"
+    UpdatedBefore:
+      name: updatedBefore
+      in: query
+      required: false
+      description: 商机更新时间上界，不包含边界。必须是带时区的 RFC 3339 / ISO 8601 时间；URL 中的 `+` 必须编码为 `%2B`。
+      schema:
+        type: string
+        format: date-time
+        example: "2026-11-11T00:00:00+08:00"
+    Keyword:
+      name: keyword
+      in: query
+      required: false
+      description: 兼容关键字搜索；`q` 为等价别名。
+      schema:
+        type: string
+    Status:
+      name: status
+      in: query
+      required: false
+      description: 商机业务状态过滤。
+      schema:
+        type: string
+        enum: [active, won, lost, cancelled]
+    Region:
+      name: region
+      in: query
+      required: false
+      description: 区域名称模糊过滤。
+      schema:
+        type: string
+    PartnerId:
+      name: partnerId
+      in: query
+      required: false
+      description: 渠道业务编号、UUID 或历史来源编号过滤；`assignedPartnerId` 为兼容别名。
+      schema:
+        type: string
+    UserId:
+      name: userId
+      in: query
+      required: false
+      description: 负责人编号过滤，主要用于受限账号的兼容查询。
+      schema:
+        type: string
+    OpportunityId:
+      name: id
+      in: path
+      required: true
+      description: 商机数据库 UUID、商机业务编号或 V2 历史来源编号。
+      schema:
+        type: string
+      example: SJ-20261110-0034
+  responses:
+    BadRequest:
+      description: 请求参数非法
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          examples:
+            令牌请求缺少凭据:
+              value:
+                success: false
+                error:
+                  code: V3_OPEN_API_BAD_TOKEN_REQUEST
+                  message: 请填写 AppKey 和 AppSecret。
+                  details: null
+                meta:
+                  requestId: 2de7fb83-8ff0-46c4-a03e-3ff0fcefe30d
+                  build: {}
+            非法增量时间:
+              value:
+                success: false
+                error:
+                  code: V3_OPEN_API_UPDATED_AFTER_INVALID
+                  message: updatedAfter 必须是带时区的 ISO 8601 时间。
+                  details: null
+                meta:
+                  requestId: 2de7fb83-8ff0-46c4-a03e-3ff0fcefe30d
+                  build: {}
+            反向时间区间:
+              value:
+                success: false
+                error:
+                  code: V3_OPEN_API_UPDATED_RANGE_INVALID
+                  message: updatedAfter 不能晚于 updatedBefore。
+                  details: null
+                meta:
+                  requestId: 2de7fb83-8ff0-46c4-a03e-3ff0fcefe30d
+                  build: {}
+    Unauthorized:
+      description: 未提供令牌或令牌无效
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          examples:
+            缺少令牌:
+              value:
+                success: false
+                error:
+                  code: V3_OPEN_API_TOKEN_REQUIRED
+                  message: 请提供OpenAPI访问令牌。
+                  details: null
+                meta:
+                  requestId: 2de7fb83-8ff0-46c4-a03e-3ff0fcefe30d
+                  build: {}
+            无效令牌:
+              value:
+                success: false
+                error:
+                  code: V3_OPEN_API_TOKEN_INVALID
+                  message: OpenAPI 访问令牌无效。
+                  details: null
+                meta:
+                  requestId: 2de7fb83-8ff0-46c4-a03e-3ff0fcefe30d
+                  build: {}
+    Forbidden:
+      description: Client 状态、IP、资源授权或绑定用户不满足要求
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          examples:
+            资源未授权:
+              value:
+                success: false
+                error:
+                  code: V3_OPEN_API_RESOURCE_FORBIDDEN
+                  message: OpenAPI资源未授权。
+                  details: null
+                meta:
+                  requestId: 2de7fb83-8ff0-46c4-a03e-3ff0fcefe30d
+                  build: {}
+            绑定用户不可用:
+              value:
+                success: false
+                error:
+                  code: V3_OPEN_API_USER_REQUIRED
+                  message: 开放接口绑定用户不可用。
+                  details: null
+                meta:
+                  requestId: 2de7fb83-8ff0-46c4-a03e-3ff0fcefe30d
+                  build: {}
+    NotFound:
+      description: 资源或商机不存在、不可见或超出数据范围
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          examples:
+            商机不存在:
+              value:
+                success: false
+                error:
+                  code: V3_STAGE9_NOT_FOUND
+                  message: 未找到业务记录。
+                  details: null
+                meta:
+                  requestId: 2de7fb83-8ff0-46c4-a03e-3ff0fcefe30d
+                  build: {}
+    InternalError:
+      description: 服务端内部错误
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          examples:
+            内部错误:
+              value:
+                success: false
+                error:
+                  code: V3_INTERNAL_ERROR
+                  message: 系统处理失败，请联系管理员。
+                  details: null
+                meta:
+                  requestId: 2de7fb83-8ff0-46c4-a03e-3ff0fcefe30d
+                  build: {}
+  schemas:
+    BuildInfo:
+      type: object
+      description: 当前服务构建信息，字段可能扩展。
+      additionalProperties: true
+      properties:
+        版本:
+          type: string
+        提交:
+          type: string
+        构建时间:
+          type: string
+    ResponseMeta:
+      type: object
+      required: [requestId, build]
+      properties:
+        requestId:
+          type: string
+          description: 请求追踪编号，排查问题时提供给 CRM 管理员。
+        build:
+          $ref: "#/components/schemas/BuildInfo"
+    ErrorInfo:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: 机器可读错误码。
+        message:
+          type: string
+          description: 简体中文错误说明。
+        details:
+          nullable: true
+          description: 可选的错误详情。
+    ErrorResponse:
+      type: object
+      required: [success, error, meta]
+      properties:
+        success:
+          type: boolean
+          enum: [false]
+        error:
+          $ref: "#/components/schemas/ErrorInfo"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    TokenRequest:
+      type: object
+      required: [appKey, appSecret]
+      properties:
+        appKey:
+          type: string
+          description: OpenAPI Client 的 AppKey。
+        appSecret:
+          type: string
+          format: password
+          description: OpenAPI Client 的 AppSecret，只在服务端传递。
+    TokenData:
+      type: object
+      required: [accessToken, tokenType, expiresInSeconds, allowedResources]
+      properties:
+        accessToken:
+          type: string
+        tokenType:
+          type: string
+          enum: [Bearer]
+        expiresInSeconds:
+          type: integer
+          example: 7200
+        allowedResources:
+          type: array
+          items:
+            type: string
+          example: [opportunities]
+    TokenSuccessResponse:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        data:
+          $ref: "#/components/schemas/TokenData"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    IdentityData:
+      type: object
+      required: [clientId, clientName, appKey, allowedResources, boundUserId, boundUserName]
+      properties:
+        clientId:
+          type: string
+        clientName:
+          type: string
+        appKey:
+          type: string
+        allowedResources:
+          type: array
+          items:
+            type: string
+        boundUserId:
+          type: string
+        boundUserName:
+          type: string
+    IdentitySuccessResponse:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        data:
+          $ref: "#/components/schemas/IdentityData"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    Pagination:
+      type: object
+      required: [页码, 每页, 总数]
+      properties:
+        页码:
+          type: integer
+          minimum: 1
+        每页:
+          type: integer
+          minimum: 1
+          maximum: 100
+        总数:
+          type: integer
+          minimum: 0
+    OpportunityCustomer:
+      type: object
+      required: [客户编号, 客户名称, 联系人, 联系人职务, 联系电话, 联系邮箱, 注册地址]
+      properties:
+        客户编号:
+          type: string
+          description: 客户数据库 UUID；缺失为空字符串。
+        客户名称:
+          type: string
+        联系人:
+          type: string
+          description: 当前客户档案联系人；缺失为空字符串。
+        联系人职务:
+          type: string
+          description: 当前客户档案联系人职务；缺失为空字符串。
+        联系电话:
+          type: string
+          description: 当前客户档案联系电话；缺失为空字符串。
+        联系邮箱:
+          type: string
+          description: 当前客户档案联系邮箱；缺失为空字符串。
+        注册地址:
+          type: string
+          description: 当前客户档案注册地址；缺失为空字符串。
+    OpportunityChannel:
+      type: object
+      required: [渠道编号, 渠道名称]
+      properties:
+        渠道编号:
+          type: string
+          description: 渠道业务编号；无渠道时为空字符串。
+        渠道名称:
+          type: string
+    OpportunityOwner:
+      type: object
+      required: [负责人编号, 负责人姓名]
+      properties:
+        负责人编号:
+          type: string
+          description: 负责人外部编号或 CRM 账号编号；无负责人时为空字符串。
+        负责人姓名:
+          type: string
+    OpportunityRegion:
+      type: object
+      required: [区域编号, 区域名称]
+      properties:
+        区域编号:
+          type: string
+          description: 区域 UUID；无区域时为空字符串。
+        区域名称:
+          type: string
+    LinkedProductOrder:
+      type: object
+      required: [产品订单编号, 订单状态, 金额]
+      properties:
+        产品订单编号:
+          type: string
+        订单状态:
+          type: string
+          description: 产品订单状态编码；未识别编码应原样保存并人工确认。
+        金额:
+          type: number
+          format: double
+          minimum: 0
+          description: 人民币元。
+    OpportunityLinkage:
+      type: object
+      description: 外部系统进行商机联动时应优先使用的稳定字段集合。
+      required:
+        - 商机编号
+        - 商机名称
+        - 客户
+        - 渠道
+        - 负责人
+        - 区域
+        - 业务类型编码
+        - 业务类型名称
+        - 标准阶段编码
+        - 标准阶段名称
+        - 业务状态
+        - 业务状态名称
+        - 金额
+        - 预计签约时间
+        - 报备编号
+        - 最新报价编号
+        - 关联产品订单
+        - 跟进次数
+        - 最近跟进时间
+        - 创建时间
+        - 更新时间
+      properties:
+        商机编号:
+          type: string
+          description: 商机业务唯一编号，推荐作为幂等主键。
+        商机名称:
+          type: string
+        客户:
+          $ref: "#/components/schemas/OpportunityCustomer"
+        渠道:
+          $ref: "#/components/schemas/OpportunityChannel"
+        负责人:
+          $ref: "#/components/schemas/OpportunityOwner"
+        区域:
+          $ref: "#/components/schemas/OpportunityRegion"
+        业务类型编码:
+          type: string
+          enum: [product, maintenance]
+        业务类型名称:
+          type: string
+          enum: [产品, 维保]
+        标准阶段编码:
+          type: string
+          description: 标准阶段键；无法识别的历史阶段为空字符串。
+          enum:
+            - customer_contact
+            - demand_discovery
+            - customer_solution
+            - poc_trial
+            - project_approval
+            - tender
+            - won
+            - lost
+            - cancelled
+            - ""
+        标准阶段名称:
+          type: string
+          enum:
+            - 客户建联
+            - 需求挖掘
+            - 客户方案
+            - POC 试用
+            - 立项推进
+            - 招投标
+            - 成单
+            - 输单
+            - 项目取消
+            - ""
+        业务状态:
+          type: string
+          enum: [active, won, lost, cancelled]
+        业务状态名称:
+          type: string
+          enum: [推进中, 已赢单, 已丢单, 已取消]
+        金额:
+          type: number
+          format: double
+          minimum: 0
+          description: 商机预计金额，人民币元。
+        预计签约时间:
+          type: string
+          description: 业务录入值，通常为 YYYY-MM-DD；缺失为空字符串。
+        报备编号:
+          type: string
+          description: 关联客户报备编号；缺失为空字符串。
+        最新报价编号:
+          type: string
+          description: 创建时间最新的关联报价编号；缺失为空字符串。
+        关联产品订单:
+          type: array
+          items:
+            $ref: "#/components/schemas/LinkedProductOrder"
+        跟进次数:
+          type: integer
+          minimum: 0
+          description: 当前商机真实跟进总次数。
+        最近跟进时间:
+          type: string
+          description: ISO 8601 UTC 时间；无跟进时为空字符串。
+        创建时间:
+          type: string
+          format: date-time
+        更新时间:
+          type: string
+          format: date-time
+    OpportunityRecord:
+      type: object
+      required:
+        - id
+        - 编号
+        - 类型
+        - 标题
+        - 客户名称
+        - 渠道名称
+        - 负责人
+        - 区域
+        - 状态
+        - 状态名称
+        - 金额
+        - 创建时间
+        - 更新时间
+        - 原始数据
+        - 商机联动
+      properties:
+        id:
+          type: string
+          description: 商机数据库 UUID。
+        "编号":
+          type: string
+          description: 商机业务编号，兼容字段。
+        类型:
+          type: string
+          enum: [商机]
+        标题:
+          type: string
+        客户名称:
+          type: string
+        渠道名称:
+          type: string
+        负责人:
+          type: string
+        区域:
+          type: string
+        状态:
+          type: string
+          enum: [active, won, lost, cancelled]
+        状态名称:
+          type: string
+          description: 兼容展示字段；进行中时可能显示阶段名称。
+        金额:
+          type: number
+          format: double
+        创建时间:
+          type: string
+          format: date-time
+        更新时间:
+          type: string
+          format: date-time
+        原始数据:
+          type: object
+          additionalProperties: true
+          description: 历史兼容字段。结构不稳定，当前可能包含最近 100 条跟进正文和附件元数据；新系统禁止依赖。
+        商机联动:
+          $ref: "#/components/schemas/OpportunityLinkage"
+    OpportunityListData:
+      type: object
+      required: [数据, 分页]
+      properties:
+        数据:
+          type: array
+          items:
+            $ref: "#/components/schemas/OpportunityRecord"
+        分页:
+          $ref: "#/components/schemas/Pagination"
+    OpportunityListSuccessResponse:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        data:
+          $ref: "#/components/schemas/OpportunityListData"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"
+    OpportunityDetailSuccessResponse:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success:
+          type: boolean
+          enum: [true]
+        data:
+          $ref: "#/components/schemas/OpportunityRecord"
+        meta:
+          $ref: "#/components/schemas/ResponseMeta"

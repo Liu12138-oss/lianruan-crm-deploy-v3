@@ -47,6 +47,8 @@ export interface 模块配置 {
   标签过滤?: (行: 阶段9记录, 标签: string) => boolean;
   /** 只读核对页的维护入口：指向真正可写的模块（例如组织与账号）。 */
   维护入口?: { 文案: string; 路径: string };
+  /** 顶部指标是否随当前标签和搜索条件变化；默认保持全量口径，避免影响其他只读模块。 */
+  指标按筛选结果?: boolean;
 }
 
 const 属性 = defineProps<{ 配置: 模块配置 }>();
@@ -94,14 +96,16 @@ const 当前记录 = computed(
   () => 过滤后列表.value.find((行) => 行.id === 选中编号.value) || 过滤后列表.value[0] || null,
 );
 
-const 指标 = computed<指标项[]>(() =>
-  属性.配置.指标.map((项) => ({
+const 指标 = computed<指标项[]>(() => {
+  const 统计列表 = 属性.配置.指标按筛选结果 ? 过滤后列表.value : 列表.value;
+  const 统计总数 = 属性.配置.指标按筛选结果 ? 统计列表.length : 总条数.value;
+  return 属性.配置.指标.map((项) => ({
     label: 项.标签,
-    value: 项.取值(列表.value, 总条数.value),
+    value: 项.取值(统计列表, 统计总数),
     ...(项.单位 ? { unit: 项.单位 } : {}),
     ...(项.说明 ? { note: 项.说明 } : {}),
-  })),
-);
+  }));
+});
 
 /** 与原型一致：右栏展示当前记录的最近动态。 */
 const 记录动态 = computed(() => {

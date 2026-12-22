@@ -5,16 +5,24 @@ import { useRouter } from "vue-router";
 import { 查询阶段9全部, type 阶段9记录 } from "../../api/business-client.js";
 import type { 指标项 } from "../../components/war/types.js";
 import WarKpis from "../../components/war/WarKpis.vue";
-import { 文本, 日期时间文本, 订单状态文本, 金额文本 } from "../../shared/format/business-format.js";
+import {
+  文本,
+  日期时间文本,
+  概览金额,
+  订单状态文本,
+  金额文本,
+} from "../../shared/format/business-format.js";
 import { use外壳前缀 } from "../../shared/navigation/shell-prefix.js";
 import { 是内部管理员, 是区域管理员, 是超级管理员 } from "../../shared/permission/role.js";
 import {
   商机七阶段,
-  商机阶段文案,
+  商机阶段展示文案,
   type 商机阶段键 as 商机阶段代码,
+  是有效商机,
   映射商机阶段,
 } from "../../shared/stages/opportunity-stage.js";
 import { useSessionStore } from "../../stores/session.js";
+import ChannelOperationsReport from "./ChannelOperationsReport.vue";
 
 const 路由器 = useRouter();
 const 外壳前缀 = use外壳前缀();
@@ -65,6 +73,14 @@ function 商机阶段键(row: 阶段9记录): 商机阶段代码 {
   return 映射商机阶段(字段(row, "stage", "stageCode", "stage_code"), row.状态, row.状态名称);
 }
 
+function 商机阶段名称(row: 阶段9记录): string {
+  return 商机阶段展示文案(
+    商机阶段键(row),
+    字段(row, "rawStageName", "raw_stage_name", "stageName"),
+    row.状态名称,
+  );
+}
+
 function 报价状态码(row: 阶段9记录): string {
   return 文本(row.状态, 字段(row, "status", "statusCode")).toLowerCase();
 }
@@ -103,14 +119,35 @@ function 产品线名称(row: 阶段9记录): string {
   return 文本(...候选, "未分类产品");
 }
 
+const 可见商机 = computed(() => 商机列表.value.filter((row) => 是有效商机(row)));
+
 const 进行中商机 = computed(
-  () => 商机列表.value.filter((row) => !商机终止阶段.has(商机阶段键(row))).length,
+  () => 可见商机.value.filter((row) => !商机终止阶段.has(商机阶段键(row))).length,
 );
+
+const 可见商机金额 = computed(() =>
+  可见商机.value.reduce((合计, row) => 合计 + (Number(row.金额) || 0), 0),
+);
+
+const 商机金额卡 = computed(() => 概览金额(可见商机金额.value));
 
 const 累计成交金额 = computed(() =>
   订单列表.value
     .filter((row) => 成交订单状态.has(文本(row.状态).toLowerCase()))
     .reduce((合计, row) => 合计 + (Number(row.金额) || 0), 0),
+);
+
+const 成交订单 = computed(() =>
+  订单列表.value.filter((row) => 成交订单状态.has(文本(row.状态).toLowerCase())),
+);
+
+const 取消退回订单 = computed(
+  () =>
+    订单列表.value.filter((row) =>
+      ["cancelled", "returned_to_primary", "returned_to_secondary", "returned_to_region"].includes(
+        文本(row.状态).toLowerCase(),
+      ),
+    ).length,
 );
 
 const 成交金额卡 = computed(() => {
@@ -267,21 +304,21 @@ const 近六个月趋势 = computed(() => {
   return 月份列表.map((项) => ({
     标签: 项.标签,
     客户报备: 计数(客户列表.value, 项.年, 项.月),
-    商机: 计数(商机列表.value, 项.年, 项.月),
+    商机: 计数(可见商机.value, 项.年, 项.月),
     报价单: 计数(报价列表.value, 项.年, 项.月),
     订单: 计数(订单列表.value, 项.年, 项.月),
   }));
 });
 
 const 近期商机 = computed(() =>
-  商机列表.value
+  可见商机.value
     .filter((row) => !商机终止阶段.has(商机阶段键(row)))
     .sort((左, 右) => 时间戳(右) - 时间戳(左))
     .slice(0, 5)
     .map((row) => ({
       标题: 文本(row.标题, row.客户名称, "未命名商机"),
       客户: 文本(row.客户名称, "未填写客户"),
-      阶段: 商机阶段文案(商机阶段键(row)).replace(/（.*）/, ""),
+      阶段: 商机阶段名称(row).replace(/（.*）/, ""),
       金额: 金额文本(row.金额),
       路径: `${外壳前缀.value}/opportunity?opportunityId=${encodeURIComponent(row.id)}`,
     })),
@@ -314,7 +351,7 @@ const 产品线分布 = computed(() => {
 
 const 商机漏斗 = computed(() => {
   const 统计 = new Map<商机阶段代码, number>();
-  for (const row of 商机列表.value) {
+  for (const row of 可见商机.value) {
     const 键 = 商机阶段键(row);
     if (["lost", "cancelled"].includes(键)) continue;
     统计.set(键, (统计.get(键) || 0) + 1);
@@ -350,7 +387,7 @@ const 最近业务 = computed(() => {
     ...商机列表.value.map((row) => ({
       类型: "商机",
       标题: 文本(row.标题, row.客户名称, "未命名商机"),
-      状态: 商机阶段文案(商机阶段键(row)),
+      状态: 商机阶段名称(row),
       时间: 文本(row.更新时间, row.创建时间),
       金额: 金额文本(row.金额),
       负责人: 文本(row.负责人, "—"),
@@ -386,15 +423,12 @@ const 指标 = computed<指标项[]>(() => {
   const 待审订单 = 订单列表.value.filter((row) =>
     待审订单状态.has(文本(row.状态).toLowerCase()),
   ).length;
-  const 待转订单 = 报价列表.value.filter((row) =>
-    ["draft", "submitted", "approved", "rejected"].includes(报价状态码(row)),
-  ).length;
   const 公共指标: 指标项[] = [
     {
-      label: "进行中商机",
-      value: 已加载 ? String(进行中商机.value) : "—",
+      label: "商机总数",
+      value: 已加载 ? String(可见商机.value.length) : "—",
       unit: "条",
-      note: 已加载 ? `全部商机 ${商机列表.value.length} 条` : "数据加载中",
+      note: 已加载 ? "" : "数据加载中",
       path: `${外壳前缀.value}/opportunity`,
     },
     {
@@ -405,11 +439,11 @@ const 指标 = computed<指标项[]>(() => {
       path: `${外壳前缀.value}/registration`,
     },
     {
-      label: "报价单",
-      value: 已加载 ? String(报价列表.value.length) : "—",
-      unit: "份",
-      note: 已加载 ? `待转订单 ${待转订单} 份` : "数据加载中",
-      path: `${外壳前缀.value}/quote`,
+      label: "商机金额",
+      value: 已加载 ? 商机金额卡.value.value : "—",
+      unit: 商机金额卡.value.unit,
+      note: 已加载 ? "按当前数据范围统计有效商机" : "数据加载中",
+      path: `${外壳前缀.value}/opportunity`,
     },
     {
       label: "累计成交金额",
@@ -419,11 +453,13 @@ const 指标 = computed<指标项[]>(() => {
       path: `${外壳前缀.value}/order?filter=completed`,
     },
     {
-      label: "订单",
-      value: 已加载 ? String(订单列表.value.length) : "—",
+      label: "成交订单",
+      value: 已加载 ? String(成交订单.value.length) : "—",
       unit: "笔",
-      note: 已加载 ? `待审批 ${待审订单} 笔` : "数据加载中",
-      path: `${外壳前缀.value}/order`,
+      note: 已加载
+        ? `全部 ${订单列表.value.length} 笔 · 待审批 ${待审订单} 笔 · 取消/退回 ${取消退回订单.value} 笔`
+        : "数据加载中",
+      path: `${外壳前缀.value}/order?filter=completed`,
     },
   ];
   return 内部管理员.value
@@ -516,6 +552,13 @@ async function 加载() {
       <div v-else-if="错误" class="war-empty">{{ 错误 }}</div>
 
       <template v-else>
+        <ChannelOperationsReport
+          v-if="超级管理员"
+          :渠道列表="渠道列表"
+          :商机列表="商机列表"
+          :订单列表="订单列表"
+          :客户列表="客户列表"
+        />
         <div class="grid-2">
           <section class="panel">
             <header class="panel-head">
@@ -764,6 +807,8 @@ async function 加载() {
   justify-content: space-between;
   gap: 12px;
   min-width: 0;
+  /* 与下方 20px 内缩的指标卡保持同一左边界。 */
+  margin: 0 20px;
 }
 
 .工作台指标头 h2 {

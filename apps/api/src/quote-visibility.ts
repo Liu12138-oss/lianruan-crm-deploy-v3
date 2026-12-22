@@ -1,3 +1,5 @@
+import type { 报价试算结果 } from "./business-store.js";
+
 export type 报价类型代码 = "standard" | "channel_distribution";
 
 const 标准报价禁止字段 = new Set([
@@ -64,20 +66,32 @@ export function 移除标准报价价格字段<T>(数据: T): T {
   ) as T;
 }
 
+/** 渠道用户不需要也不应看到内部调价过程；递归移除新增的调价对象。 */
+export function 移除报价调价字段<T>(数据: T): T {
+  if (Array.isArray(数据)) return 数据.map((项) => 移除报价调价字段(项)) as T;
+  if (!数据 || typeof 数据 !== "object" || 数据 instanceof Date) return 数据;
+  return Object.fromEntries(
+    Object.entries(数据 as Record<string, unknown>)
+      .filter(([键]) => !["priceAdjustment", "价格调整"].includes(键))
+      .map(([键, 值]) => [键, 移除报价调价字段(值)]),
+  ) as T;
+}
+
 /** 对单条报价记录执行服务端脱敏；非标准报价仅补充类型字段，不改变原有价格口径。 */
 export function 构建报价公开记录<
   T extends {
     金额: number;
     原始数据: Record<string, unknown>;
   },
->(记录: T, 类型: 报价类型代码): T {
+>(记录: T, 类型: 报价类型代码, 选项: { 是渠道用户?: boolean } = {}): T {
   const 原始数据 = 记录.原始数据 || {};
   const 类型信息 = {
     quoteTypeCode: 类型,
     quoteTypeName: 报价类型名称(类型),
   };
   if (类型 !== "standard") {
-    return { ...记录, 原始数据: { ...原始数据, ...类型信息, priceVisible: true } };
+    const 公开原始数据 = 选项.是渠道用户 ? 移除报价调价字段(原始数据) : 原始数据;
+    return { ...记录, 原始数据: { ...公开原始数据, ...类型信息, priceVisible: true } };
   }
   const 脱敏原始数据 = 移除标准报价价格字段(原始数据);
   return {
@@ -102,4 +116,33 @@ export function 构建报价试算公开视图<T>(试算: T, 类型: 报价类�
     priceVisible: false,
     total: 0,
   } as T;
+}
+
+/**
+ * 快速报价是只读参考，不生成报价单。
+ * 内部管理员保留四档价格参考和逐项取价过程；渠道用户只返回自身区域与分销层级对应的最终价，
+ * 标准价、其他层级价、价格规则和成本信息必须在服务端移除，不能依赖前端隐藏。
+ */
+export function 构建快速报价公开视图(试算: 报价试算结果, 是渠道用户: boolean): 报价试算结果 {
+  if (!是渠道用户) {
+    return { ...试算, priceVisible: true, quickQuote: true } as 报价试算结果;
+  }
+
+  const { 渠道价格参考: _渠道价格参考, ...公开试算 } = 试算;
+  return {
+    ...公开试算,
+    定价上下文: 试算.定价上下文
+      ? {
+          ...试算.定价上下文,
+          等级价系数: null,
+        }
+      : undefined,
+    items: 试算.items.map((项) => {
+      const { 定价明细: _定价明细, publicUnitPrice: _公开单价, extraJson: _扩展, ...公开项 } = 项;
+      return 公开项;
+    }),
+    priceVisible: true,
+    quickQuote: true,
+    priceBasis: "当前渠道等级价",
+  } as 报价试算结果;
 }

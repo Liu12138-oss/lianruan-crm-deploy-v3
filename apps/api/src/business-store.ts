@@ -18,7 +18,24 @@ import {
   账号审批步骤名称,
   type 账号审批阶段,
 } from "./account-approval.js";
-import { 商机阶段落库编码, 校验商机阶段推进 } from "./opportunity-stage.js";
+import { 渠道活跃度满分, 计算渠道活跃度份数 } from "./channel-activity.js";
+import { 写入商机内部Crm同步记录, 确保客户内部Crm同步记录 } from "./internal-crm-sync-store.js";
+import {
+  商机阶段名称,
+  商机阶段落库编码,
+  校验商机阶段推进,
+  规范商机阶段,
+  有效商机条件,
+} from "./opportunity-stage.js";
+import {
+  应用报价价格调整,
+  type 报价调价信息,
+  type 报价调价参考项,
+  type 报价调价操作人,
+  校验报价调价权限,
+  解析报价价格调整,
+  读取已存报价调价请求,
+} from "./quote-price-adjustment.js";
 import {
   type 报价类型代码,
   报价类型名称,
@@ -26,6 +43,32 @@ import {
   移除标准报价价格字段,
   解析报价类型,
 } from "./quote-visibility.js";
+import { 选择启用同名区域 } from "./region-resolution.js";
+import {
+  type 区域经营总览,
+  type 区域经营总览快照渠道,
+  构建区域经营总览,
+  确定总览范围,
+  解析统计月份,
+  读取PostgreSQL区域经营总览,
+} from "./regional-overview.js";
+import {
+  是标准维保服务,
+  type 标准维保计费基数,
+  标准维保默认月数,
+  解析标准维保费率配置,
+  计算标准维保金额,
+} from "./standard-maintenance-pricing.js";
+import {
+  写入商机Webhook事件,
+  写入商机跟进Webhook事件,
+  写入客户Webhook事件,
+  写入报备Webhook事件,
+  写入订单Webhook事件,
+  比较客户Webhook变更字段,
+  读取客户Webhook数据,
+  追加报备Webhook快照,
+} from "./webhook-events.js";
 
 export type 阶段9模块 =
   | "registrations"
@@ -89,6 +132,13 @@ interface 业务归属结果 {
   regionName: string;
 }
 
+interface 商机归属结果 extends 业务归属结果 {
+  primaryPartnerId: string | null;
+  primaryPartnerName: string;
+  secondaryPartnerId: string | null;
+  secondaryPartnerName: string;
+}
+
 export interface 阶段9查询参数 {
   keyword?: string | undefined;
   /** 审计模块分类（仅 audit 模块使用）：客户/线索/商机/渠道/订单/后台管理操作。 */
@@ -104,11 +154,49 @@ export interface 阶段9查询参数 {
   partnerId?: string | undefined;
   operatorId?: string | undefined;
   productType?: "feature" | "hardware" | "package" | undefined;
+  /** 仅开放接口商机查询使用：更新时间包含边界。 */
+  updatedAfter?: string | undefined;
+  /** 仅开放接口商机查询使用：更新时间不包含边界。 */
+  updatedBefore?: string | undefined;
+  /** 仅开放接口商机查询使用：返回稳定的商机联动对象，不改变 V3 既有响应。 */
+  返回商机联动?: boolean | undefined;
   page: number;
   pageSize: number;
 }
 
 type 业务类型代码 = "product" | "maintenance";
+
+export interface 开放商机联动 {
+  商机编号: string;
+  商机名称: string;
+  客户: {
+    客户编号: string;
+    客户名称: string;
+    联系人: string;
+    联系人职务: string;
+    联系电话: string;
+    联系邮箱: string;
+    注册地址: string;
+  };
+  渠道: { 渠道编号: string; 渠道名称: string };
+  负责人: { 负责人编号: string; 负责人姓名: string };
+  区域: { 区域编号: string; 区域名称: string };
+  业务类型编码: 业务类型代码;
+  业务类型名称: string;
+  标准阶段编码: string;
+  标准阶段名称: string;
+  业务状态: string;
+  业务状态名称: string;
+  金额: number;
+  预计签约时间: string;
+  报备编号: string;
+  最新报价编号: string;
+  关联产品订单: Array<{ 产品订单编号: string; 订单状态: string; 金额: number }>;
+  跟进次数: number;
+  最近跟进时间: string;
+  创建时间: string;
+  更新时间: string;
+}
 
 export interface 阶段9记录 {
   id: string;
@@ -125,6 +213,8 @@ export interface 阶段9记录 {
   创建时间: string;
   更新时间: string;
   原始数据: Record<string, unknown>;
+  /** 仅开放接口商机列表和详情返回，供外部系统稳定读取核心联动字段。 */
+  商机联动?: 开放商机联动;
 }
 
 export interface 阶段9列表结果 {
@@ -134,6 +224,16 @@ export interface 阶段9列表结果 {
     每页: number;
     总数: number;
   };
+}
+
+export type 业务删除目标类型 = "customer" | "opportunity" | "order" | "partner";
+
+export interface 业务删除结果 {
+  /** direct 表示超管立即归档；physical 表示超管物理删除；approval 表示区管已提交删除申请。 */
+  操作模式: "direct" | "physical" | "approval";
+  提示: string;
+  审批编号?: string;
+  数据?: 阶段9记录;
 }
 
 /**
@@ -147,6 +247,13 @@ export interface 渠道经营摘要 {
   订单数: number;
   商机金额: number;
   订单金额: number;
+  当年成交订单数: number;
+  当年成交金额: number;
+  当年客单价: number;
+  去年成交订单数: number;
+  活跃度份数: number;
+  去年活跃度份数: number;
+  活跃度满分: number;
   客户转商机率: number;
   商机转报价率: number;
   报价转订单率: number;
@@ -243,6 +350,14 @@ export interface 报价试算结果 {
     一级: number;
     二级: number;
   };
+  /** 内部管理角色的报价折扣调整面板数据；标准报价和渠道用户不返回。 */
+  价格调整?: 报价调价信息;
+  /** 快速报价公开视图标记；正式报价试算不返回该字段。 */
+  quickQuote?: boolean;
+  /** 当前账号是否有权查看价格；标准报价为 false。 */
+  priceVisible?: boolean;
+  /** 快速报价当前价格口径说明。 */
+  priceBasis?: string;
 }
 
 export interface 正式报价单文件 {
@@ -256,6 +371,43 @@ export interface 报价一级渠道商 {
   region: string;
   contact: string;
   phone: string;
+}
+
+export interface 区管销售候选 {
+  userId: string;
+  username: string;
+  displayName: string;
+  regionId: string;
+  regionName: string;
+}
+
+export interface 商机渠道候选 {
+  partnerUuid: string;
+  partnerId: string;
+  partnerName: string;
+  partnerLevelCode: string;
+  regionId: string;
+  regionName: string;
+  parentPartnerUuid: string;
+  parentPartnerId: string;
+  parentPartnerName: string;
+}
+
+export interface 商机归属候选 {
+  regionId: string;
+  regionName: string;
+  regionManagers: 区管销售候选[];
+  primaryPartners: 商机渠道候选[];
+  secondaryPartners: 商机渠道候选[];
+  unclassifiedPartners?: 商机渠道候选[];
+}
+
+export interface 商机归属候选查询 {
+  registrationId?: string | undefined;
+  partnerId?: string | undefined;
+  regionId?: string | undefined;
+  primaryPartnerId?: string | undefined;
+  includeUnclassifiedPartners?: boolean | undefined;
 }
 
 export interface 订单合同附件 {
@@ -371,6 +523,8 @@ export interface 交付工作量规则项 {
 
 export interface 业务数据服务 {
   读取概览(用户?: 当前业务用户 | null): Promise<阶段9概览>;
+  /** 按当前账号正式辖区读取渠道区域经营总揽；超管为全国，区管仅本人区域。 */
+  读取区域经营总览(用户?: 当前业务用户 | null, 月份?: string): Promise<区域经营总览>;
   /** 解析当前登录账号的真实角色、区域与渠道绑定，供路由层做服务端权限校验。 */
   读取当前用户上下文(用户: 当前业务用户 | null): Promise<业务用户上下文 | null>;
   查询列表(
@@ -386,7 +540,12 @@ export interface 业务数据服务 {
    * 站内通知当前数据源为 ops.notifications（历史通知表），与 message.notifications 的灰度并行关系见统一消息提醒平台落地文档。
    */
   标记通知已读(用户: 当前业务用户 | null, 通知编号?: string): Promise<{ 更新数: number }>;
-  查询详情(模块: 阶段9模块, id: string, 用户?: 当前业务用户 | null): Promise<阶段9记录>;
+  查询详情(
+    模块: 阶段9模块,
+    id: string,
+    用户?: 当前业务用户 | null,
+    返回商机联动?: boolean,
+  ): Promise<阶段9记录>;
   /** 按渠道主档读取统一经营摘要；渠道编号支持 UUID、V2 来源编号和渠道业务编码。 */
   查询渠道经营摘要(渠道编号: string, 用户?: 当前业务用户 | null): Promise<渠道经营摘要>;
   生成正式报价单(id: string, 用户?: 当前业务用户 | null): Promise<正式报价单文件>;
@@ -402,6 +561,13 @@ export interface 业务数据服务 {
     输入: Record<string, unknown>,
     用户: 当前业务用户 | null,
   ): Promise<阶段9记录>;
+  /** 删除客户、商机或订单：区管提交审批，超管直接软删除。 */
+  删除业务记录(
+    类型: 业务删除目标类型,
+    id: string,
+    输入: Record<string, unknown>,
+    用户: 当前业务用户 | null,
+  ): Promise<业务删除结果>;
   审核移动端报备状态(
     id: string,
     输入: Record<string, unknown>,
@@ -414,8 +580,14 @@ export interface 业务数据服务 {
     输入: Record<string, unknown>,
     用户: 当前业务用户 | null,
   ): Promise<阶段9记录>;
-  试算报价(输入: Record<string, unknown>): Promise<报价试算结果>;
+  试算报价(
+    输入: Record<string, unknown>,
+    用户?: 当前业务用户 | null,
+    选项?: { 应用价格调整?: boolean },
+  ): Promise<报价试算结果>;
   创建报价(输入: Record<string, unknown>, 用户: 当前业务用户 | null): Promise<阶段9记录>;
+  /** 商机归属候选：按区域返回区管销售，内部管理员额外返回一级和二级渠道候选。 */
+  查询商机归属候选(查询: 商机归属候选查询, 用户: 当前业务用户 | null): Promise<商机归属候选>;
   查询报价一级渠道商(id: string, 用户: 当前业务用户 | null): Promise<报价一级渠道商[]>;
   更新报价(
     id: string,
@@ -481,6 +653,7 @@ export interface 业务数据服务 {
     用户: 当前业务用户 | null,
   ): Promise<开放接口客户端>;
   重置开放接口密钥(id: string, 用户: 当前业务用户 | null): Promise<开放接口密钥结果>;
+  删除开放接口客户端(id: string, 用户: 当前业务用户 | null): Promise<void>;
   查询开放接口日志(limit: number): Promise<开放接口日志[]>;
   签发开放接口令牌(
     输入: Record<string, unknown>,
@@ -666,6 +839,86 @@ class 内存业务数据服务 implements 业务数据服务 {
     };
   }
 
+  public async 读取区域经营总览(用户?: 当前业务用户 | null, 月份?: string): Promise<区域经营总览> {
+    const 上下文 = await this.读取当前用户上下文(用户 || null);
+    const 月份信息 = 解析统计月份(月份);
+    const 范围 = 确定总览范围(上下文);
+    const 文本值 = (...候选: unknown[]) =>
+      候选.map((值) => String(值 ?? "").trim()).find(Boolean) || "";
+    const 渠道记录 = this.取记录集合("partners").filter((记录) => {
+      const 原始 = 记录.原始数据 || {};
+      const 状态 = 文本值(记录.状态, 原始.status, 原始.statusCode).toLowerCase();
+      if (状态 === "archived" || 原始.deletedAt) return false;
+      if (范围.类型 === "national") return true;
+      const 区域 = 文本值(记录.区域, 原始.region, 原始.regionName);
+      return 区域 === 上下文?.regionName;
+    });
+    const 匹配渠道 = (记录: 阶段9记录): boolean => {
+      const 原始 = 记录.原始数据 || {};
+      const 渠道标识 = new Set(
+        [文本值(原始.partnerUuid, 原始.partnerId), 文本值(原始.partnerName, 记录.渠道名称)].filter(
+          Boolean,
+        ),
+      );
+      return 渠道记录.some((渠道) => {
+        const 渠道原始 = 渠道.原始数据 || {};
+        const 候选 = [
+          渠道.id,
+          渠道.编号,
+          文本值(渠道原始.partnerUuid, 渠道原始.partnerId),
+          渠道.标题,
+        ];
+        return 候选.some((值) => 渠道标识.has(值));
+      });
+    };
+    const 快照: 区域经营总览快照渠道[] = 渠道记录.map((记录) => {
+      const 原始 = 记录.原始数据 || {};
+      const 合作步骤 =
+        原始.cooperationSteps && typeof 原始.cooperationSteps === "object"
+          ? (原始.cooperationSteps as Record<string, unknown>)
+          : {};
+      const 相关报备 = this.取记录集合("registrations").filter(
+        (报备) => 匹配渠道(报备) && ["pending", "approved", "converted"].includes(报备.状态),
+      );
+      const 相关订单 = this.取记录集合("orders").filter(
+        (订单) =>
+          匹配渠道(订单) && ["confirmed", "processing", "shipped", "completed"].includes(订单.状态),
+      );
+      const 相关商机 = this.取记录集合("opportunities").filter(
+        (商机) => 匹配渠道(商机) && 商机.状态 === "active",
+      );
+      const 本月订单金额 = 相关订单
+        .filter((订单) => {
+          const 时间 = new Date(订单.更新时间 || 订单.创建时间);
+          return (
+            !Number.isNaN(时间.getTime()) &&
+            new Date(时间.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 7) ===
+              月份信息.月份
+          );
+        })
+        .reduce((合计, 订单) => 合计 + Number(订单.金额 || 0), 0);
+      return {
+        partnerId: 记录.id,
+        partnerName: 记录.标题,
+        statusCode: 文本值(记录.状态, 原始.status, 原始.statusCode, "active"),
+        extraStatus: 文本值(原始.status, 原始.statusCode),
+        cityName: 文本值(原始.city, 原始.cityName),
+        regionName: 文本值(记录.区域, 原始.region, 原始.regionName),
+        bigRegionName: 文本值(原始.bigRegion, 原始.big_region),
+        firstVisit: 合作步骤.firstVisit === true,
+        training: 合作步骤.training === true,
+        customerOpen: 合作步骤.customerOpen === true,
+        certification: Array.isArray(原始.certifications) && 原始.certifications.length > 0,
+        registration: 相关报备.length > 0,
+        firstOrder: 相关订单.length > 0,
+        opportunityAmount: 相关商机.reduce((合计, 商机) => 合计 + Number(商机.金额 || 0), 0),
+        confirmedOrderAmount: 本月订单金额,
+        pendingApprovals: 0,
+      };
+    });
+    return 构建区域经营总览(范围, 快照, 月份信息.月份);
+  }
+
   public async 读取当前用户上下文(用户: 当前业务用户 | null): Promise<业务用户上下文 | null> {
     if (!用户?.username && !用户?.userId && !用户?.externalUserId) return null;
     const roleCode = 用户.roleCode || "staff";
@@ -717,6 +970,7 @@ class 内存业务数据服务 implements 业务数据服务 {
     模块: 阶段9模块,
     id: string,
     _用户?: 当前业务用户 | null,
+    _返回商机联动 = false,
   ): Promise<阶段9记录> {
     const 记录 = this.取记录集合(模块).find((项) => 项.id === id || 项.编号 === id);
     if (!记录) throw new 应用错误("V3_STAGE9_NOT_FOUND", "未找到业务记录。", 404);
@@ -750,9 +1004,35 @@ class 内存业务数据服务 implements 业务数据服务 {
         .filter(Boolean),
     );
     const 客户数 = 客户键.size;
-    const 商机列表 = 属于渠道("opportunities").filter(
-      (项) => !["cancelled", "rejected", "archived"].includes(项.状态),
-    );
+    const 商机列表 = 属于渠道("opportunities").filter((项) => {
+      const 原始 = (项.原始数据 || {}) as Record<string, unknown>;
+      const 状态 = String(项.状态 || "").toLowerCase();
+      const 阶段 = String(原始.stageCode || 原始.stage_code || 原始.stage || "").toLowerCase();
+      const 审批状态 = String(
+        原始.approvalStatus || 原始.approval_status_code || "approved",
+      ).toLowerCase();
+      const 阶段文本 = [
+        状态,
+        阶段,
+        原始.rawStageName,
+        原始.raw_stage_name,
+        原始.stageName,
+        项.状态名称,
+      ]
+        .map((值) =>
+          String(值 || "")
+            .trim()
+            .toLowerCase(),
+        )
+        .filter(Boolean)
+        .join(" ");
+      return (
+        审批状态 === "approved" &&
+        !["pending", "lost", "cancelled", "rejected", "archived"].includes(状态) &&
+        !["lost", "cancelled", "archived"].includes(阶段) &&
+        !/(输单|丢单|取消|归档|lost|cancel|archived)/i.test(阶段文本)
+      );
+    });
     const 报价单数 = 属于渠道("quotes").filter(
       (项) => !["draft", "cancelled", "rejected", "replaced", "archived"].includes(项.状态),
     ).length;
@@ -760,6 +1040,15 @@ class 内存业务数据服务 implements 业务数据服务 {
       (项) =>
         !["cancelled", "rejected", "primary_rejected", "replaced", "archived"].includes(项.状态),
     );
+    const 成交状态 = new Set(["completed", "confirmed", "primary_confirmed"]);
+    const 当前年份 = new Date().getFullYear();
+    const 订单年份 = (项: 阶段9记录): number => {
+      const 时间 = new Date(项.创建时间 || "").getTime();
+      return Number.isNaN(时间) ? 0 : new Date(时间).getFullYear();
+    };
+    const 成交订单 = 订单列表.filter((项) => 成交状态.has(项.状态));
+    const 当年成交订单数 = 成交订单.filter((项) => 订单年份(项) === 当前年份).length;
+    const 去年成交订单数 = 成交订单.filter((项) => 订单年份(项) === 当前年份 - 1).length;
     return 构建渠道经营摘要({
       客户数,
       商机数: 商机列表.length,
@@ -767,12 +1056,15 @@ class 内存业务数据服务 implements 业务数据服务 {
       订单数: 订单列表.length,
       商机金额: 商机列表.reduce((合计, 项) => 合计 + Number(项.金额 || 0), 0),
       订单金额: 订单列表.reduce((合计, 项) => 合计 + Number(项.金额 || 0), 0),
+      当年成交订单数,
+      去年成交订单数,
     });
   }
 
   public async 生成正式报价单(id: string, 用户?: 当前业务用户 | null): Promise<正式报价单文件> {
     const 记录 = await this.查询详情("quotes", id, 用户);
-    const 报价单 = 构建正式报价单数据(记录);
+    const 上下文 = await this.读取当前用户上下文(用户 || null);
+    const 报价单 = 构建正式报价单数据(记录, { 隐藏明细价格: 是否渠道业务角色(上下文) });
     return {
       文件名: `报价单-${安全文件名(报价单.报价编号)}.pdf`,
       内容: 生成正式报价单PDF(报价单),
@@ -917,14 +1209,54 @@ class 内存业务数据服务 implements 业务数据服务 {
     const 记录 = await this.查询详情("registrations", id);
     校验报备表单字段(输入);
     const now = new Date().toISOString();
-    const 渠道名称 = 读取文本(输入, ["partnerName", "assignedPartnerName"], 记录.渠道名称);
-    const 负责人 = 读取文本(输入, ["assignedStaffName", "ownerName"], 记录.负责人);
+    const 渠道编号 = 读取文本(输入, ["partnerId", "assignedPartnerId", "渠道编号"], "");
+    const 负责人编号 = 读取文本(
+      输入,
+      ["ownerUserId", "assignedStaffId", "assignedStaffUserId", "跟进员工编号"],
+      "",
+    );
+    if (
+      (渠道编号 || 负责人编号) &&
+      !["superadmin", "region_manager"].includes(用户?.roleCode || "")
+    ) {
+      throw new 应用错误(
+        "V3_REGISTRATION_ASSIGNMENT_FORBIDDEN",
+        "仅区域管理员和超级管理员可以指派客户渠道及销售负责人。",
+        403,
+      );
+    }
+    const 渠道记录 = 渠道编号
+      ? this.取记录集合("partners").find(
+          (项) =>
+            项.id === 渠道编号 ||
+            读取文本(项.原始数据, ["partnerId", "partnerCode"], "") === 渠道编号,
+        )
+      : null;
+    if (渠道编号 && !渠道记录) {
+      throw new 应用错误("V3_BUSINESS_PARTNER_NOT_FOUND", "所选渠道商不存在。", 400);
+    }
+    const 渠道名称 = 渠道记录
+      ? 读取文本(
+          渠道记录.原始数据,
+          ["partnerName", "partner_name", "name"],
+          渠道记录.标题 || 渠道记录.客户名称 || 记录.渠道名称,
+        )
+      : 读取文本(输入, ["partnerName", "assignedPartnerName"], 记录.渠道名称);
+    const 负责人 = 读取文本(输入, ["assignedStaffName", "ownerName"], 负责人编号 || 记录.负责人);
     记录.渠道名称 = 渠道名称;
     记录.负责人 = 负责人;
     记录.更新时间 = now;
     记录.原始数据 = {
       ...记录.原始数据,
       ...输入,
+      ...(渠道编号 ? { partnerId: 渠道编号, assignedPartnerId: 渠道编号 } : {}),
+      ...(负责人编号
+        ? {
+            ownerUserId: 负责人编号,
+            assignedStaffId: 负责人编号,
+            assignedStaffUserId: 负责人编号,
+          }
+        : {}),
       partnerName: 渠道名称,
       assignedPartnerName: 渠道名称,
       assignedStaffName: 负责人,
@@ -975,6 +1307,19 @@ class 内存业务数据服务 implements 业务数据服务 {
       };
     }
     return 记录;
+  }
+
+  public async 删除业务记录(
+    _类型: 业务删除目标类型,
+    _id: string,
+    _输入: Record<string, unknown>,
+    _用户: 当前业务用户 | null,
+  ): Promise<业务删除结果> {
+    throw new 应用错误(
+      "V3_DELETE_REQUIRES_DATABASE",
+      "业务删除审批需要数据库支持，当前内存模式不支持该操作。",
+      501,
+    );
   }
 
   public async 更新待审批状态(
@@ -1177,7 +1522,11 @@ class 内存业务数据服务 implements 业务数据服务 {
     return 记录;
   }
 
-  public async 试算报价(输入: Record<string, unknown>): Promise<报价试算结果> {
+  public async 试算报价(
+    输入: Record<string, unknown>,
+    _用户: 当前业务用户 | null = null,
+    _选项: { 应用价格调整?: boolean } = {},
+  ): Promise<报价试算结果> {
     return this.内存试算报价(输入);
   }
 
@@ -1252,6 +1601,19 @@ class 内存业务数据服务 implements 业务数据服务 {
     _用户: 当前业务用户 | null,
   ): Promise<报价一级渠道商[]> {
     return [];
+  }
+
+  public async 查询商机归属候选(
+    查询: 商机归属候选查询,
+    _用户: 当前业务用户 | null,
+  ): Promise<商机归属候选> {
+    return {
+      regionId: 查询.regionId || "",
+      regionName: "",
+      regionManagers: [],
+      primaryPartners: [],
+      secondaryPartners: [],
+    };
   }
 
   public async 更新报价(
@@ -1652,6 +2014,13 @@ class 内存业务数据服务 implements 业务数据服务 {
     };
   }
 
+  public async 删除开放接口客户端(id: string): Promise<void> {
+    const 集合 = this.取记录集合("openapi");
+    const 下标 = 集合.findIndex((记录) => 记录.id === id || 记录.编号 === id);
+    if (下标 < 0) throw new 应用错误("V3_OPEN_API_CLIENT_NOT_FOUND", "OpenAPI Client不存在。", 404);
+    集合.splice(下标, 1);
+  }
+
   public async 查询开放接口日志(): Promise<开放接口日志[]> {
     return [];
   }
@@ -1896,6 +2265,41 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
 
   private async 解析当前用户上下文(用户: 当前业务用户 | null): Promise<业务用户上下文 | null> {
     if (!用户?.username && !用户?.userId && !用户?.externalUserId) return null;
+    const 能力结果 = await this.pool.query<{
+      has_data_scope_bindings: boolean;
+      has_partner_member_archived_at: boolean;
+    }>(
+      `
+      SELECT
+        to_regclass('iam.data_scope_bindings') IS NOT NULL AS has_data_scope_bindings,
+        EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'channel'
+            AND table_name = 'partner_members'
+            AND column_name = 'archived_at'
+        ) AS has_partner_member_archived_at
+      `,
+    );
+    const 能力 = 能力结果.rows[0] || {
+      has_data_scope_bindings: false,
+      has_partner_member_archived_at: false,
+    };
+    const 数据范围查询 = 能力.has_data_scope_bindings
+      ? `
+            SELECT jsonb_agg(
+              jsonb_build_object(
+                'resourceCode', d.resource_code,
+                'scopeType', d.scope_type,
+                'scopeRefId', d.scope_ref_id::text
+              )
+              ORDER BY d.resource_code, d.scope_type, d.scope_ref_id
+            )
+            FROM iam.data_scope_bindings d
+            WHERE d.status_code = 'active'
+              AND d.role_id IN (SELECT ur_scope.role_id FROM iam.user_roles ur_scope WHERE ur_scope.user_id = u.id)
+        `
+      : "SELECT '[]'::jsonb";
+    const 成员归档条件 = 能力.has_partner_member_archived_at ? "AND pm.archived_at IS NULL" : "";
     const 伙伴编号 = Array.isArray(用户.partnerIds) ? 用户.partnerIds.filter(Boolean) : [];
     const 伙伴外部编号 = Array.isArray(用户.partnerExternalIds)
       ? 用户.partnerExternalIds.filter(Boolean)
@@ -1979,17 +2383,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         u.extra_json->>'region' AS extra_region_name,
         COALESCE(
           (
-            SELECT jsonb_agg(
-              jsonb_build_object(
-                'resourceCode', d.resource_code,
-                'scopeType', d.scope_type,
-                'scopeRefId', d.scope_ref_id::text
-              )
-              ORDER BY d.resource_code, d.scope_type, d.scope_ref_id
-            )
-            FROM iam.data_scope_bindings d
-            WHERE d.status_code = 'active'
-              AND d.role_id IN (SELECT ur_scope.role_id FROM iam.user_roles ur_scope WHERE ur_scope.user_id = u.id)
+            ${数据范围查询}
           ),
           '[]'::jsonb
         ) AS scope_bindings
@@ -1998,7 +2392,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       LEFT JOIN iam.roles r ON r.id = ur.role_id AND r.status_code = 'active'
       LEFT JOIN org.staff_profiles sp ON sp.user_id = u.id
       LEFT JOIN org.regions reg ON reg.id = u.region_id
-      LEFT JOIN channel.partner_members pm ON pm.user_id = u.id AND pm.archived_at IS NULL
+      LEFT JOIN channel.partner_members pm ON pm.user_id = u.id ${成员归档条件}
       LEFT JOIN channel.partners p ON p.id = pm.partner_id AND p.status_code = 'active'
       LEFT JOIN channel.partners p_extra ON p_extra.status_code = 'active'
         AND NULLIF(u.extra_json->>'partnerId', '') IS NOT NULL
@@ -2051,6 +2445,166 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       partnerName: row.partner_names?.[0] || row.extra_partner_name || 用户.partnerName || "",
       scopeBindings: Array.isArray(row.scope_bindings) ? row.scope_bindings : [],
     };
+  }
+
+  public async 删除业务记录(
+    类型: 业务删除目标类型,
+    id: string,
+    输入: Record<string, unknown>,
+    用户: 当前业务用户 | null,
+  ): Promise<业务删除结果> {
+    const 上下文 = await this.解析当前用户上下文(用户);
+    if (!上下文) {
+      throw new 应用错误("V3_AUTH_REQUIRED", "请先登录后再删除业务数据。", 401);
+    }
+    const 是超管 = 是业务删除超管(上下文);
+    if (!是超管 && !是业务删除区管(上下文)) {
+      throw new 应用错误(
+        "V3_DELETE_PERMISSION_DENIED",
+        "仅区域管理员和超级管理员可以删除客户、商机、订单或渠道商。",
+        403,
+      );
+    }
+    const 删除原因 = 读取文本(输入, ["reason", "deleteReason", "删除原因"], "").trim();
+    if (!删除原因) {
+      throw new 应用错误("V3_DELETE_REASON_REQUIRED", "删除业务数据必须填写删除原因。", 400);
+    }
+    if (删除原因.length > 500) {
+      throw new 应用错误("V3_DELETE_REASON_INVALID", "删除原因不能超过500个字符。", 400);
+    }
+    const 物理删除 = 输入["物理删除"] === true || 输入["physicalDelete"] === true;
+    if (物理删除) {
+      if (类型 !== "customer") {
+        throw new 应用错误("V3_PHYSICAL_DELETE_TYPE_UNSUPPORTED", "当前仅支持物理删除客户。", 400);
+      }
+      if (!是超管) {
+        throw new 应用错误("V3_PHYSICAL_DELETE_FORBIDDEN", "只有超级管理员可以物理删除客户。", 403);
+      }
+    }
+
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const 目标 = await 锁定业务删除目标(client, 类型, id);
+      if (!目标 || 目标.deletedAt) {
+        throw new 应用错误("V3_DELETE_TARGET_NOT_FOUND", "业务记录不存在或已归档。", 404);
+      }
+      if (!是超管) await 校验业务删除区域(上下文, 目标);
+      await 校验业务删除目标状态(类型, 目标);
+      if (物理删除) {
+        await 校验客户物理删除依赖(client, 目标);
+      } else {
+        await 校验业务删除依赖(client, 类型, 目标);
+      }
+
+      const 已有申请 = await client.query<{ id: string }>(
+        `
+        SELECT id::text AS id
+        FROM ops.approvals
+        WHERE approval_type_code = 'business_deletion'
+          AND target_type = $1
+          AND target_id = $2::uuid
+          AND status_code = 'pending'
+        LIMIT 1
+        `,
+        [类型, 目标.id],
+      );
+      if (已有申请.rows[0]) {
+        throw new 应用错误(
+          "V3_DELETE_APPROVAL_PENDING",
+          "该记录已有待处理的删除申请，请等待超级管理员审批。",
+          409,
+        );
+      }
+
+      if (是超管) {
+        if (物理删除) {
+          await 取消客户关联待审事项(client, 目标.客户编号, 删除原因);
+          const 删除统计 = await 物理删除客户(client, 目标);
+          await 取消其他待处理删除审批(client, 类型, 目标.id, null, 上下文, 删除原因);
+          await 写入审计日志(client, {
+            用户,
+            模块: 业务删除审计模块(类型),
+            动作: "delete.physical",
+            对象类型: 类型,
+            对象编号: 目标.id,
+            对象名称: 目标.名称,
+            结果: "success",
+            说明: `超级管理员物理删除客户「${目标.名称}」，同时删除 ${删除统计.商机数} 个商机、${删除统计.报价数} 份报价和 ${删除统计.报备数} 条报备；${删除统计.订单数} 个订单保留并解除客户/报价关联。`,
+            变更前: 构建业务删除快照(目标),
+            变更后: {
+              deleted: true,
+              physical: true,
+              deleteReason: 删除原因,
+              deletedAt: new Date().toISOString(),
+              deletedOpportunities: 删除统计.商机数,
+              deletedQuotes: 删除统计.报价数,
+              deletedRegistrations: 删除统计.报备数,
+              detachedOrders: 删除统计.订单数,
+            },
+          });
+          await client.query("COMMIT");
+          return {
+            操作模式: "physical",
+            提示: `客户已物理删除，同时删除 ${删除统计.商机数} 个商机、${删除统计.报价数} 份报价；${删除统计.订单数} 个订单保留并解除客户/报价关联。`,
+          };
+        }
+        await 应用业务软删除(client, 类型, 目标, 上下文.userId, 删除原因, null);
+        await 取消其他待处理删除审批(client, 类型, 目标.id, null, 上下文, 删除原因);
+        await 写入审计日志(client, {
+          用户,
+          模块: 业务删除审计模块(类型),
+          动作: "delete.direct",
+          对象类型: 类型,
+          对象编号: 目标.id,
+          对象名称: 目标.名称,
+          结果: "success",
+          说明: `超级管理员直接删除${业务删除类型名称(类型)}「${目标.名称}」，记录已软删除并保留审计。`,
+          变更前: 构建业务删除快照(目标),
+          变更后: {
+            deleted: true,
+            deleteReason: 删除原因,
+            deletedAt: new Date().toISOString(),
+          },
+        });
+        await client.query("COMMIT");
+        return {
+          操作模式: "direct",
+          提示: `${业务删除类型名称(类型)}已归档，可从审批留痕和操作审计中追溯。`,
+        };
+      }
+
+      const 审批编号 = await 创建业务删除审批(client, 类型, 目标, 上下文, 删除原因);
+      await 写入业务删除待审批通知(client, 类型, 目标, 审批编号, 删除原因);
+      await 写入审计日志(client, {
+        用户,
+        模块: 业务删除审计模块(类型),
+        动作: "delete.requested",
+        对象类型: 类型,
+        对象编号: 目标.id,
+        对象名称: 目标.名称,
+        结果: "success",
+        说明: `区域管理员提交删除${业务删除类型名称(类型)}「${目标.名称}」申请，等待超级管理员审批。`,
+        变更前: 构建业务删除快照(目标),
+        变更后: {
+          approvalId: 审批编号,
+          deleteReason: 删除原因,
+          status: "pending",
+        },
+        附加: { approvalId: 审批编号, deleteReason: 删除原因 },
+      });
+      await client.query("COMMIT");
+      return {
+        操作模式: "approval",
+        审批编号,
+        提示: "删除申请已提交，超级管理员审批通过后才会归档。",
+      };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   private 构建数据范围条件(模块: 阶段9模块, 用户: 业务用户上下文 | null, 参数: unknown[]): string {
@@ -2169,6 +2723,9 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
     用户?: 当前业务用户 | null,
   ): Promise<阶段9列表结果> {
     const 上下文 = await this.解析当前用户上下文(用户 || null);
+    if (模块 === "opportunities" && 查询.返回商机联动 === true && !上下文) {
+      throw new 应用错误("V3_OPEN_API_USER_REQUIRED", "开放接口绑定用户不可用。", 403);
+    }
     const 条件: string[] = ["true"];
     const 参数: unknown[] = [];
     if (查询.keyword) {
@@ -2242,6 +2799,14 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       参数.push(查询.to);
       条件.push(`substring(("更新时间")::text FROM 1 FOR 10) <= $${参数.length}`);
     }
+    if (模块 === "opportunities" && 查询.updatedAfter) {
+      参数.push(查询.updatedAfter);
+      条件.push(`"更新时间" >= $${参数.length}::timestamptz`);
+    }
+    if (模块 === "opportunities" && 查询.updatedBefore) {
+      参数.push(查询.updatedBefore);
+      条件.push(`"更新时间" < $${参数.length}::timestamptz`);
+    }
     if (查询.partnerId) {
       参数.push(查询.partnerId);
       条件.push(
@@ -2264,10 +2829,17 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       if (分类条件) 条件.push(分类条件);
     }
     const where = 条件.join(" AND ");
-    const baseSql = this.模块查询SQL(模块, this.构建数据范围条件(模块, 上下文, 参数));
+    const baseSql = this.模块查询SQL(
+      模块,
+      this.构建数据范围条件(模块, 上下文, 参数),
+      查询.返回商机联动 === true,
+    );
     const 列表 = await this.查询通用列表(`SELECT * FROM (${baseSql}) s WHERE ${where}`, 参数, 查询);
     if (模块 === "quotes") {
-      return { ...列表, 数据: 列表.数据.map(转换报价公开记录) };
+      return {
+        ...列表,
+        数据: 列表.数据.map((记录) => 转换报价公开记录(记录, 上下文)),
+      };
     }
     if (模块 === "orders") {
       return {
@@ -2302,6 +2874,14 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         return { ...记录, 原始数据 };
       }),
     };
+  }
+
+  public async 读取区域经营总览(用户?: 当前业务用户 | null, 月份?: string): Promise<区域经营总览> {
+    const 上下文 = await this.读取当前用户上下文(用户 || null);
+    if (!上下文) {
+      throw new 应用错误("V3_AUTH_REQUIRED", "请先登录后再查看经营总揽。", 401);
+    }
+    return 读取PostgreSQL区域经营总览(this.pool, 上下文, 月份);
   }
 
   public async 记录审计检索(
@@ -2351,7 +2931,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
 
   /**
    * 从正式业务表批量汇总渠道经营数据。
-   * 有效口径：客户报备只计待审、已通过和已转商机；商机、报价和订单排除取消、驳回、替换和归档记录。
+   * 有效口径：客户报备只计待审、已通过和已转商机；商机排除未审批通过、输单、取消、驳回和归档记录。
    */
   private async 批量读取渠道经营摘要(渠道UUID列表: string[]): Promise<Map<string, 渠道经营摘要>> {
     const 编号列表 = [...new Set(渠道UUID列表.filter(Boolean))];
@@ -2364,6 +2944,9 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       订单数: string;
       商机金额: string;
       订单金额: string;
+      当年成交订单数: string;
+      当年成交金额: string;
+      去年成交订单数: string;
     }>(
       `
       WITH 目标渠道 AS (
@@ -2374,6 +2957,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         FROM crm.registrations r
         WHERE r.partner_id = ANY($1::uuid[])
           AND r.status_code IN ('pending', 'approved', 'converted')
+          AND r.deleted_at IS NULL
         GROUP BY r.partner_id
       ),
       商机统计 AS (
@@ -2382,7 +2966,8 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
                COALESCE(SUM(o.expected_amount), 0)::text AS 商机金额
         FROM crm.opportunities o
         WHERE o.partner_id = ANY($1::uuid[])
-          AND o.status_code NOT IN ('cancelled', 'rejected', 'archived')
+          AND o.deleted_at IS NULL
+          AND ${有效商机条件("o")}
         GROUP BY o.partner_id
       ),
       报价统计 AS (
@@ -2398,9 +2983,30 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
                COALESCE(SUM(o.total_amount), 0)::text AS 订单金额
         FROM crm.orders o
         WHERE o.partner_id = ANY($1::uuid[])
+          AND o.deleted_at IS NULL
           AND o.status_code NOT IN (
             'cancelled', 'rejected', 'primary_rejected', 'replaced', 'archived'
           )
+        GROUP BY o.partner_id
+      ),
+      成交订单统计 AS (
+        SELECT o.partner_id,
+               COUNT(*) FILTER (
+                 WHERE EXTRACT(YEAR FROM o.created_at AT TIME ZONE 'Asia/Shanghai')
+                   = EXTRACT(YEAR FROM now() AT TIME ZONE 'Asia/Shanghai')
+               )::text AS 当年成交订单数,
+               COALESCE(SUM(o.total_amount) FILTER (
+                 WHERE EXTRACT(YEAR FROM o.created_at AT TIME ZONE 'Asia/Shanghai')
+                   = EXTRACT(YEAR FROM now() AT TIME ZONE 'Asia/Shanghai')
+               ), 0)::text AS 当年成交金额,
+               COUNT(*) FILTER (
+                 WHERE EXTRACT(YEAR FROM o.created_at AT TIME ZONE 'Asia/Shanghai')
+                   = EXTRACT(YEAR FROM now() AT TIME ZONE 'Asia/Shanghai') - 1
+               )::text AS 去年成交订单数
+        FROM crm.orders o
+        WHERE o.partner_id = ANY($1::uuid[])
+          AND o.deleted_at IS NULL
+          AND o.status_code IN ('completed', 'confirmed', 'primary_confirmed')
         GROUP BY o.partner_id
       )
       SELECT
@@ -2410,12 +3016,16 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         COALESCE(b.报价单数, '0') AS 报价单数,
         COALESCE(d.订单数, '0') AS 订单数,
         COALESCE(s.商机金额, '0') AS 商机金额,
-        COALESCE(d.订单金额, '0') AS 订单金额
+        COALESCE(d.订单金额, '0') AS 订单金额,
+        COALESCE(j.当年成交订单数, '0') AS 当年成交订单数,
+        COALESCE(j.当年成交金额, '0') AS 当年成交金额,
+        COALESCE(j.去年成交订单数, '0') AS 去年成交订单数
       FROM 目标渠道 c
       LEFT JOIN 客户统计 k ON k.partner_id = c.partner_id
       LEFT JOIN 商机统计 s ON s.partner_id = c.partner_id
       LEFT JOIN 报价统计 b ON b.partner_id = c.partner_id
       LEFT JOIN 订单统计 d ON d.partner_id = c.partner_id
+      LEFT JOIN 成交订单统计 j ON j.partner_id = c.partner_id
       `,
       [编号列表],
     );
@@ -2429,6 +3039,9 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           订单数: Number(row.订单数 || 0),
           商机金额: Number(row.商机金额 || 0),
           订单金额: Number(row.订单金额 || 0),
+          当年成交订单数: Number(row.当年成交订单数 || 0),
+          当年成交金额: Number(row.当年成交金额 || 0),
+          去年成交订单数: Number(row.去年成交订单数 || 0),
         }),
       ]),
     );
@@ -2532,22 +3145,28 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
     模块: 阶段9模块,
     id: string,
     用户?: 当前业务用户 | null,
+    返回商机联动 = false,
   ): Promise<阶段9记录> {
     const 上下文 = await this.解析当前用户上下文(用户 || null);
+    if (返回商机联动 && !上下文) {
+      throw new 应用错误("V3_OPEN_API_USER_REQUIRED", "开放接口绑定用户不可用。", 403);
+    }
     const 审批编号条件 =
       模块 === "approvals"
         ? ` OR "原始数据"->>'approvalId' = $1 OR "原始数据"->>'targetNo' = $1`
         : "";
-    const where = `"id" = $1 OR "编号" = $1${审批编号条件}${模块 === "orders" ? ` OR "原始数据"->>'preRegionOrderNo' = $1` : ""}`;
+    const 商机历史编号条件 =
+      模块 === "opportunities" && 返回商机联动 ? ` OR "历史来源编号" = $1` : "";
+    const where = `"id" = $1 OR "编号" = $1${商机历史编号条件}${审批编号条件}${模块 === "orders" ? ` OR "原始数据"->>'preRegionOrderNo' = $1` : ""}`;
     const 参数: unknown[] = [id];
-    const baseSql = this.模块查询SQL(模块, this.构建数据范围条件(模块, 上下文, 参数));
+    const baseSql = this.模块查询SQL(模块, this.构建数据范围条件(模块, 上下文, 参数), 返回商机联动);
     const 列表 = await this.查询通用列表(`SELECT * FROM (${baseSql}) s WHERE ${where}`, 参数, {
       page: 1,
       pageSize: 1,
     });
     const 记录 = 列表.数据[0];
     if (!记录) throw new 应用错误("V3_STAGE9_NOT_FOUND", "未找到业务记录。", 404);
-    if (模块 === "quotes") return 转换报价公开记录(记录);
+    if (模块 === "quotes") return 转换报价公开记录(记录, 上下文);
     if (模块 === "orders") return 转换订单公开记录(记录, 上下文);
     return 记录;
   }
@@ -2594,7 +3213,8 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
 
   public async 生成正式报价单(id: string, 用户?: 当前业务用户 | null): Promise<正式报价单文件> {
     const 记录 = await this.查询详情("quotes", id, 用户);
-    const 报价单 = 构建正式报价单数据(记录);
+    const 上下文 = await this.读取当前用户上下文(用户 || null);
+    const 报价单 = 构建正式报价单数据(记录, { 隐藏明细价格: 是否渠道业务角色(上下文) });
     return {
       文件名: `报价单-${安全文件名(报价单.报价编号)}.pdf`,
       内容: 生成正式报价单PDF(报价单),
@@ -2629,8 +3249,16 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         }
         await 记录客户重复报备放行审计(client, 输入, 用户, 上下文, 客户名称, 信用代码, 冲突客户);
       }
-      const customerId = await 创建报备客户(client, 客户名称, 输入);
-      const 归属 = await 解析业务归属(client, 输入, 上下文);
+      const 客户写入 = await 创建报备客户(client, 客户名称, 输入, 用户);
+      const customerId = 客户写入.customerId;
+      let 归属 = await 解析业务归属(client, 输入, 上下文);
+      const 区管销售编号 = 读取区管销售编号(输入);
+      const 区管销售 = 同时报备商机
+        ? await 校验区管销售账号(client, 区管销售编号, 归属.regionId)
+        : null;
+      if (!归属.regionId && 区管销售?.regionId) {
+        归属 = { ...归属, regionId: 区管销售.regionId, regionName: 区管销售.regionName };
+      }
       const 初始状态 = 规范报备初始状态(读取文本(输入, ["status", "状态"], "pending"), 上下文);
       const now = new Date().toISOString();
       const protectDays = 读取报备保护天数(输入);
@@ -2667,6 +3295,8 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
             assignedPartnerId: 归属.partnerId || "",
             partnerName: 归属.partnerName,
             assignedPartnerName: 归属.partnerName,
+            assignedRegionManagerUserId: 区管销售?.userId || "",
+            assignedRegionManagerName: 区管销售?.displayName || "",
             ownerUserId: 归属.ownerUserId || "",
             assignedStaffId: 归属.ownerUserId || "",
             assignedStaffName: 归属.ownerUserName,
@@ -2690,6 +3320,13 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         ],
       );
       const id = 读取返回编号(result.rows[0]);
+      if (初始状态 === "approved") {
+        await 写入报备Webhook事件(client, {
+          registrationId: id,
+          user: 用户,
+          changeReason: "客户报备创建并直接通过",
+        });
+      }
       if (初始状态 === "approved") {
         await 自动创建报备商机(client, {
           报备编号: id,
@@ -2791,7 +3428,8 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           maintenance_end_date::text AS maintenance_end_date,
           warranty_manual_override
         FROM crm.orders
-        WHERE id::text = $1 OR order_no = $1 OR pre_region_order_no = $1
+        WHERE (id::text = $1 OR order_no = $1 OR pre_region_order_no = $1)
+          AND deleted_at IS NULL
         LIMIT 1
         FOR UPDATE
         `,
@@ -3003,18 +3641,23 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       await client.query("BEGIN");
       const 当前 = await client.query<{
         status_code: string;
+        customer_id: string;
+        customer_name: string;
+        registration_no: string | null;
         partner_id: string | null;
         owner_user_id: string | null;
         approved_at: Date | null;
         extra_json: Record<string, unknown>;
       }>(
         `
-        SELECT status_code, partner_id::text AS partner_id, owner_user_id::text AS owner_user_id,
-          approved_at, extra_json
-        FROM crm.registrations
-        WHERE id::text = $1 OR v2_source_id = $1 OR registration_no = $1
+        SELECT r.status_code, r.customer_id::text AS customer_id, c.customer_name,
+          r.registration_no, r.partner_id::text AS partner_id,
+          r.owner_user_id::text AS owner_user_id, r.approved_at, r.extra_json
+        FROM crm.registrations r
+        JOIN crm.customers c ON c.id = r.customer_id
+        WHERE r.id::text = $1 OR r.v2_source_id = $1 OR r.registration_no = $1
         LIMIT 1
-        FOR UPDATE
+        FOR UPDATE OF r
         `,
         [id],
       );
@@ -3065,6 +3708,10 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       const 审核时间 = new Date().toISOString();
       const 审核人名 = 上下文?.displayName || 用户?.displayName || 用户?.username || "系统";
       const 审核人编号 = 上下文?.userId || 用户?.userId || "";
+      const 确认区管编号 =
+        当前角色 === "region_manager"
+          ? 审核人编号
+          : 读取文本(当前报备.extra_json, ["assignedRegionManagerUserId", "区管销售"], "");
       const result = await client.query<{
         id: string;
         registration_no: string | null;
@@ -3111,14 +3758,49 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       );
       const 报备 = result.rows[0];
       if (!报备) throw new 应用错误("V3_STAGE9_NOT_FOUND", "未找到业务记录。", 404);
+      let 自动商机编号: string | null = null;
       if (状态 === "approved" && 状态 !== 当前报备.status_code) {
-        await 自动创建报备商机(client, {
+        自动商机编号 = await 自动创建报备商机(client, {
           报备编号: 报备.id,
           客户编号: 报备.customer_id,
           渠道编号: 报备.partner_id,
           负责人编号: 报备.owner_user_id,
           用户,
         });
+        await 确保客户内部Crm同步记录(client, {
+          customerId: 报备.customer_id,
+          sourceNo: 报备.registration_no,
+          sourceName: 当前报备.customer_name,
+          regionManagerUserId: 确认区管编号 || null,
+        });
+        if (自动商机编号) {
+          const 自动商机区管编号 =
+            读取文本(当前报备.extra_json, ["assignedRegionManagerUserId", "区管销售"], "") ||
+            确认区管编号;
+          const 自动商机记录 = await client.query<{ opportunity_no: string | null }>(
+            `
+            UPDATE crm.opportunities
+            SET approval_status_code = 'approved',
+                approval_submitted_at = COALESCE(approval_submitted_at, now()),
+                approval_completed_at = now(),
+                approval_approved_by_user_id = $2::uuid,
+                updated_at = now(),
+                row_version = row_version + 1
+            WHERE id = $1::uuid
+            RETURNING opportunity_no
+            `,
+            [自动商机编号, 自动商机区管编号 || null],
+          );
+          await 写入商机内部Crm同步记录(client, {
+            opportunityId: 自动商机编号,
+            customerId: 报备.customer_id,
+            sourceNo: 自动商机记录.rows[0]?.opportunity_no || null,
+            sourceName:
+              读取文本(当前报备.extra_json, ["projectName", "opportunityName", "项目名称"], "") ||
+              当前报备.customer_name + "商机",
+            regionManagerUserId: 自动商机区管编号 || null,
+          });
+        }
       }
       await 同步报备审批状态(client, {
         报备编号: 报备.id,
@@ -3142,12 +3824,19 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         });
       }
       if (状态 !== 当前报备.status_code && (状态 === "approved" || 状态 === "rejected")) {
-        await 写入报备发件箱事件(client, 报备.id, `crm.registration.${状态}`, {
-          fromStatus: 当前报备.status_code,
-          toStatus: 状态,
-          ownerUserId: 报备.owner_user_id || "",
-          partnerId: 报备.partner_id || "",
-        });
+        await 写入报备发件箱事件(
+          client,
+          报备.id,
+          `crm.registration.${状态}`,
+          {
+            fromStatus: 当前报备.status_code,
+            toStatus: 状态,
+            ownerUserId: 报备.owner_user_id || "",
+            partnerId: 报备.partner_id || "",
+          },
+          用户,
+          审核原因,
+        );
       }
       await client.query("COMMIT");
       return this.查询详情("registrations", 报备.id, 用户);
@@ -3334,15 +4023,18 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       const 当前 = await client.query<{
         id: string;
         status_code: string;
+        approval_type_code: string;
         target_type: string;
         target_id: string | null;
+        assignee_user_id: string | null;
         applicant_partner_id: string | null;
         v2_source_id: string | null;
         title: string;
         extra_json: Record<string, unknown> | null;
       }>(
         `
-        SELECT id::text AS id, status_code, target_type, target_id::text AS target_id,
+        SELECT id::text AS id, status_code, approval_type_code,
+          target_type, target_id::text AS target_id, assignee_user_id::text AS assignee_user_id,
           applicant_partner_id::text AS applicant_partner_id, v2_source_id,
           COALESCE(extra_json->>'targetName', target_type) AS title,
           extra_json
@@ -3361,6 +4053,448 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           "该审批事项已处理，请刷新列表后重试。",
           409,
         );
+      }
+      if (审批.approval_type_code === "lead_claim") {
+        if (!审批.target_id) {
+          throw new 应用错误("V3_LEAD_CLAIM_TARGET_INVALID", "线索认领审批缺少线索目标。", 409);
+        }
+        const 是区域审批人 =
+          上下文.roleCode === "region_manager" ||
+          (上下文.roleCode === "admin" && Boolean(上下文.regionId));
+        if (!是区域审批人) {
+          throw new 应用错误(
+            "V3_LEAD_CLAIM_REGION_REQUIRED",
+            "线索认领必须由线索所属区域的区管审批。",
+            403,
+          );
+        }
+        const 线索结果 = await client.query<{
+          id: string;
+          lead_no: string | null;
+          lead_name: string;
+          customer_name: string;
+          region_id: string;
+          partner_id: string | null;
+          owner_user_id: string | null;
+          claim_status_code: string;
+          claim_requested_by_user_id: string | null;
+          claim_approval_id: string | null;
+          partner_name: string | null;
+          applicant_name: string | null;
+        }>(
+          `
+          SELECT l.id::text AS id, l.lead_no, l.lead_name, l.customer_name,
+            l.region_id::text AS region_id, l.partner_id::text AS partner_id,
+            l.owner_user_id::text AS owner_user_id, l.claim_status_code,
+            l.claim_requested_by_user_id::text AS claim_requested_by_user_id,
+            l.claim_approval_id::text AS claim_approval_id,
+            p.partner_name, applicant.display_name AS applicant_name
+          FROM crm.leads l
+          LEFT JOIN channel.partners p ON p.id = l.partner_id
+          LEFT JOIN iam.users applicant ON applicant.id = l.claim_requested_by_user_id
+          WHERE l.id = $1::uuid
+          FOR UPDATE OF l
+          `,
+          [审批.target_id],
+        );
+        const 线索 = 线索结果.rows[0];
+        if (!线索) throw new 应用错误("V3_LEAD_NOT_FOUND", "线索不存在或已删除。", 404);
+        if (上下文.regionId && 线索.region_id !== 上下文.regionId) {
+          throw new 应用错误(
+            "V3_LEAD_CLAIM_REGION_FORBIDDEN",
+            "只能审批本区域线索的认领申请。",
+            403,
+          );
+        }
+        if (线索.claim_status_code !== "pending" || 线索.claim_approval_id !== 审批.id) {
+          throw new 应用错误(
+            "V3_LEAD_CLAIM_ALREADY_PROCESSED",
+            "该线索认领申请已处理，请刷新列表后重试。",
+            409,
+          );
+        }
+        if (!线索.claim_requested_by_user_id) {
+          throw new 应用错误("V3_LEAD_CLAIM_APPLICANT_MISSING", "认领申请缺少申请人。", 409);
+        }
+        const 审核时间 = new Date().toISOString();
+        const 审核人名 = 审批用户?.displayName || 审批用户?.username || "区管";
+        const 审批附加 = (审批.extra_json || {}) as Record<string, unknown>;
+        // 区域待认领线索在渠道发起申请时才写入渠道；驳回后要恢复为未分派，其他渠道才可继续申请。
+        const 来自区域待认领 = Boolean(审批附加.claimedFromUnassigned);
+        if (状态 === "approved") {
+          await client.query(
+            `
+            UPDATE crm.leads
+            SET owner_user_id = $2::uuid, claim_status_code = 'approved',
+                claimed_at = now(), claim_reject_reason = NULL,
+                updated_at = now(), row_version = row_version + 1
+            WHERE id = $1::uuid
+            `,
+            [线索.id, 线索.claim_requested_by_user_id],
+          );
+        } else {
+          await client.query(
+            `
+            UPDATE crm.leads
+            SET claim_status_code = 'rejected', claimed_at = NULL,
+                claim_reject_reason = $2,
+                partner_id = CASE WHEN $3::boolean THEN NULL ELSE partner_id END,
+                updated_at = now(), row_version = row_version + 1
+            WHERE id = $1::uuid
+            `,
+            [线索.id, 原因, 来自区域待认领],
+          );
+        }
+        await client.query(
+          `
+          UPDATE ops.approvals
+          SET status_code = $2, updated_at = now(), extra_json = extra_json || $3::jsonb
+          WHERE id = $1::uuid
+          `,
+          [
+            审批.id,
+            状态,
+            JSON.stringify({
+              status: 状态,
+              reviewRemark: 原因,
+              reviewedByName: 审核人名,
+              reviewedAt: 审核时间,
+              ownerUserId: 状态 === "approved" ? 线索.claim_requested_by_user_id : "",
+              ownerUserName: 状态 === "approved" ? 线索.applicant_name || "" : "",
+            }),
+          ],
+        );
+        await client.query(
+          `
+          INSERT INTO ops.approval_events (
+            approval_id, event_code, from_status_code, to_status_code, actor_user_id, reason, extra_json
+          )
+          VALUES ($1::uuid, $2, 'pending', $3, $4::uuid, $5, $6::jsonb)
+          `,
+          [
+            审批.id,
+            状态 === "approved" ? "approve" : "reject",
+            状态,
+            上下文.userId,
+            原因 || (状态 === "approved" ? "区管同意认领" : "区管驳回归属认领"),
+            JSON.stringify({ actorName: 审核人名 }),
+          ],
+        );
+        await client.query(
+          `
+          INSERT INTO crm.lead_events (
+            lead_id, event_code, from_status_code, to_status_code, actor_user_id, reason, extra_json
+          )
+          VALUES ($1::uuid, $2, 'pending_followup', 'pending_followup', $3::uuid, $4, $5::jsonb)
+          `,
+          [
+            线索.id,
+            状态 === "approved" ? "lead.claim_approved" : "lead.claim_rejected",
+            上下文.userId,
+            原因 || (状态 === "approved" ? "区管同意渠道员工认领线索" : "区管驳回渠道员工认领"),
+            JSON.stringify({
+              approvalId: 审批.id,
+              applicantUserId: 线索.claim_requested_by_user_id,
+            }),
+          ],
+        );
+        await client.query(
+          `
+          INSERT INTO audit.audit_logs (
+            created_at, request_id, actor_user_id, actor_username, actor_name, actor_role,
+            module_code, action_code, target_type, target_id, target_name,
+            result_code, message, before_json, after_json, extra_json
+          )
+          VALUES (
+            now(), $1, $2::uuid, $3, $4, $5, 'lead', $6, 'lead', $7, $8,
+            'success', $9, $10::jsonb, $11::jsonb, $12::jsonb
+          )
+          `,
+          [
+            审批用户?.requestId || `lead.claim.${crypto.randomBytes(8).toString("hex")}`,
+            上下文.userId,
+            上下文.username || "system",
+            审核人名,
+            上下文.roleName || "region_manager",
+            状态 === "approved" ? "lead.claim.approved" : "lead.claim.rejected",
+            线索.id,
+            线索.lead_name,
+            状态 === "approved"
+              ? `区管审批通过渠道员工对线索「${线索.lead_name}」的认领申请。`
+              : `区管驳回渠道员工对线索「${线索.lead_name}」的认领申请。`,
+            JSON.stringify({ claimStatus: "pending", ownerUserId: 线索.owner_user_id || "" }),
+            JSON.stringify({
+              claimStatus: 状态 === "approved" ? "approved" : "rejected",
+              ownerUserId:
+                状态 === "approved" ? 线索.claim_requested_by_user_id : 线索.owner_user_id || "",
+              reviewRemark: 原因,
+            }),
+            JSON.stringify({ source: "lead.claim.approval", approvalId: 审批.id }),
+          ],
+        );
+        await client.query(
+          `
+          INSERT INTO ops.outbox_events (
+            event_type, aggregate_type, aggregate_id, payload_json, status_code, created_at
+          )
+          VALUES ('crm.lead.claim.processed', 'lead', $1::uuid, $2::jsonb, 'pending', now())
+          `,
+          [
+            线索.id,
+            JSON.stringify({
+              approvalId: 审批.id,
+              leadId: 线索.id,
+              result: 状态,
+              reason: 原因,
+              applicantUserId: 线索.claim_requested_by_user_id,
+              regionId: 线索.region_id,
+              partnerId: 线索.partner_id || "",
+            }),
+          ],
+        );
+        await client.query("COMMIT");
+        return this.查询详情("approvals", 审批.id, 用户);
+      }
+      if (
+        审批.approval_type_code === "opportunity_creation" &&
+        审批.target_type === "opportunity" &&
+        审批.target_id
+      ) {
+        const 是负责区管 =
+          上下文.roleCode === "region_manager" &&
+          (!审批.assignee_user_id || 上下文.userId === 审批.assignee_user_id);
+        const 是内部管理兜底 = ["superadmin", "admin"].includes(上下文.roleCode || "");
+        if (!是负责区管 && !是内部管理兜底) {
+          throw new 应用错误(
+            "V3_OPPORTUNITY_APPROVAL_FORBIDDEN",
+            "该商机只能由指定的区域管理员审批。",
+            403,
+          );
+        }
+        const 商机结果 = await client.query<{
+          id: string;
+          opportunity_no: string | null;
+          customer_id: string;
+          customer_name: string;
+          approval_status_code: string;
+          extra_json: Record<string, unknown>;
+        }>(
+          `
+          SELECT o.id::text AS id, o.opportunity_no, o.customer_id::text AS customer_id,
+            c.customer_name, o.approval_status_code, o.extra_json
+          FROM crm.opportunities o
+          JOIN crm.customers c ON c.id = o.customer_id
+          WHERE o.id = $1::uuid AND o.deleted_at IS NULL
+          LIMIT 1
+          FOR UPDATE OF o
+          `,
+          [审批.target_id],
+        );
+        const 商机 = 商机结果.rows[0];
+        if (!商机) {
+          throw new 应用错误("V3_OPPORTUNITY_NOT_FOUND", "商机不存在或已删除。", 404);
+        }
+        if (商机.approval_status_code !== "pending") {
+          throw new 应用错误(
+            "V3_OPPORTUNITY_APPROVAL_ALREADY_PROCESSED",
+            "该商机审批已处理，请刷新列表后重试。",
+            409,
+          );
+        }
+        const 审核时间 = new Date().toISOString();
+        const 审核人名 = 审批用户?.displayName || 审批用户?.username || "区管";
+        const 确认区管编号 =
+          (是负责区管 ? 上下文.userId : undefined) || 审批.assignee_user_id || "";
+        const 商机名称 =
+          读取文本(商机.extra_json || {}, ["name", "opportunityName", "商机名称"], "") ||
+          商机.opportunity_no ||
+          商机.id;
+        if (状态 === "approved") {
+          await client.query(
+            `
+            UPDATE crm.opportunities
+            SET approval_status_code = 'approved',
+                approval_completed_at = now(),
+                approval_approved_by_user_id = $2::uuid,
+                approval_rejection_reason = NULL,
+                updated_at = now(),
+                row_version = row_version + 1
+            WHERE id = $1::uuid
+            `,
+            [商机.id, 确认区管编号 || null],
+          );
+          await 确保客户内部Crm同步记录(client, {
+            customerId: 商机.customer_id,
+            sourceName: 商机.customer_name,
+            regionManagerUserId: 确认区管编号 || null,
+          });
+          await 写入商机内部Crm同步记录(client, {
+            opportunityId: 商机.id,
+            customerId: 商机.customer_id,
+            sourceNo: 商机.opportunity_no,
+            sourceName: 商机名称,
+            regionManagerUserId: 确认区管编号 || null,
+          });
+        } else {
+          await client.query(
+            `
+            UPDATE crm.opportunities
+            SET approval_status_code = 'rejected',
+                approval_completed_at = now(),
+                approval_approved_by_user_id = NULL,
+                approval_rejection_reason = $2,
+                updated_at = now(),
+                row_version = row_version + 1
+            WHERE id = $1::uuid
+            `,
+            [商机.id, 原因],
+          );
+        }
+        await client.query(
+          `
+          UPDATE ops.approvals
+          SET status_code = $2,
+              updated_at = now(),
+              extra_json = extra_json || $3::jsonb
+          WHERE id = $1::uuid
+          `,
+          [
+            审批.id,
+            状态,
+            JSON.stringify({
+              status: 状态,
+              reviewRemark: 原因,
+              reviewedByName: 审核人名,
+              reviewedAt: 审核时间,
+              reviewedByUserId: 上下文.userId,
+              approvedByName: 状态 === "approved" ? 审核人名 : "",
+            }),
+          ],
+        );
+        await client.query(
+          `
+          INSERT INTO ops.approval_events (
+            approval_id, event_code, from_status_code, to_status_code,
+            actor_user_id, reason, extra_json
+          )
+          VALUES ($1::uuid, $2, 'pending', $3, $4::uuid, $5, $6::jsonb)
+          `,
+          [
+            审批.id,
+            状态 === "approved" ? "approve" : "reject",
+            状态,
+            上下文.userId,
+            原因 || (状态 === "approved" ? "区管同意商机创建" : "区管驳回商机创建"),
+            JSON.stringify({ actorName: 审核人名 }),
+          ],
+        );
+        await 写入审计日志(client, {
+          用户: 审批用户,
+          模块: "opportunities",
+          动作: 状态 === "approved" ? "approval.approved" : "approval.rejected",
+          对象类型: "opportunity",
+          对象编号: 商机.id,
+          对象名称: 商机名称,
+          结果: "success",
+          说明:
+            状态 === "approved"
+              ? `区管审批通过商机「${商机名称}」，进入内部 CRM 同步。`
+              : `区管驳回商机「${商机名称}」创建申请。`,
+          变更前: { approvalStatus: "pending" },
+          变更后: { approvalStatus: 状态, remark: 原因 },
+          附加: { approvalId: 审批.id, regionManagerUserId: 确认区管编号 },
+        });
+        await client.query("COMMIT");
+        return this.查询详情("approvals", 审批.id, 用户);
+      }
+      if (审批.approval_type_code === "business_deletion") {
+        if (!是业务删除超管(上下文)) {
+          throw new 应用错误(
+            "V3_DELETE_APPROVAL_SUPERADMIN_REQUIRED",
+            "删除申请只能由超级管理员审批。",
+            403,
+          );
+        }
+        const 删除类型 = 解析业务删除目标类型(审批.target_type);
+        if (!删除类型 || !审批.target_id) {
+          throw new 应用错误("V3_DELETE_TARGET_INVALID", "删除审批缺少有效业务目标。", 409);
+        }
+        const 目标 = await 锁定业务删除目标(client, 删除类型, 审批.target_id);
+        if (!目标 || 目标.deletedAt) {
+          throw new 应用错误("V3_DELETE_TARGET_ALREADY_ARCHIVED", "业务记录已归档。", 409);
+        }
+        const 申请删除原因 = 读取文本(审批.extra_json || {}, ["deleteReason"], "").trim();
+        const 归档删除原因 = 申请删除原因 || 原因 || "超级管理员审批删除";
+        if (状态 === "approved") {
+          await 校验业务删除目标状态(删除类型, 目标);
+          await 校验业务删除依赖(client, 删除类型, 目标);
+          await 应用业务软删除(client, 删除类型, 目标, 上下文.userId, 归档删除原因, 审批.id);
+        }
+        await client.query(
+          `
+          UPDATE ops.approvals
+          SET status_code = $2,
+              updated_at = now(),
+              extra_json = extra_json || $3::jsonb
+          WHERE id = $1::uuid
+          `,
+          [
+            审批.id,
+            状态,
+            JSON.stringify({
+              status: 状态,
+              reviewRemark: 原因,
+              reviewedByName: 审批用户?.displayName || "",
+              reviewedAt: new Date().toISOString(),
+              ...(状态 === "approved"
+                ? {
+                    archivedAt: new Date().toISOString(),
+                    archivedByName: 审批用户?.displayName || "",
+                  }
+                : {}),
+            }),
+          ],
+        );
+        await client.query(
+          `
+          INSERT INTO ops.approval_events (
+            approval_id, event_code, from_status_code, to_status_code, reason, extra_json
+          )
+          VALUES ($1::uuid, $2, 'pending', $3, $4, $5::jsonb)
+          `,
+          [
+            审批.id,
+            状态 === "approved" ? "approve" : "reject",
+            状态,
+            原因,
+            JSON.stringify({ actorName: 审批用户?.displayName || "" }),
+          ],
+        );
+        await 取消其他待处理删除审批(client, 删除类型, 目标.id, 审批.id, 上下文, 原因);
+        await 写入业务删除结果通知(client, 审批.id, 删除类型, 目标, 状态, 原因);
+        await 写入审计日志(client, {
+          用户: 审批用户,
+          模块: 业务删除审计模块(删除类型),
+          动作: 状态 === "approved" ? "delete.approved" : "delete.rejected",
+          对象类型: 删除类型,
+          对象编号: 目标.id,
+          对象名称: 目标.名称,
+          结果: "success",
+          说明:
+            状态 === "approved"
+              ? `超级管理员审批通过删除${业务删除类型名称(删除类型)}「${目标.名称}」。`
+              : `超级管理员驳回删除${业务删除类型名称(删除类型)}「${目标.名称}」申请。`,
+          变更前: 构建业务删除快照(目标),
+          变更后: {
+            status: 状态,
+            deleteReason: 归档删除原因,
+            reviewRemark: 原因,
+            approvalId: 审批.id,
+          },
+          附加: { approvalId: 审批.id, deleteReason: 归档删除原因, reviewRemark: 原因 },
+        });
+        await client.query("COMMIT");
+        return this.查询详情("approvals", 审批.id, 用户);
       }
       if (审批.target_type === "order_revision") {
         const 修订申请编号 = 审批.v2_source_id?.startsWith("order-revision:")
@@ -3654,7 +4788,9 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         customer_name: string;
         credit_code: string | null;
         partner_id: string | null;
+        partner_name: string | null;
         owner_user_id: string | null;
+        owner_user_name: string | null;
         region_id: string | null;
         status_code: string;
         approved_at: Date | null;
@@ -3664,10 +4800,15 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         SELECT r.id::text AS id, r.customer_id::text AS customer_id,
           c.customer_name, c.credit_code,
           r.partner_id::text AS partner_id,
-          r.owner_user_id::text AS owner_user_id, r.region_id::text AS region_id,
+          p.partner_name,
+          r.owner_user_id::text AS owner_user_id,
+          owner_user.display_name AS owner_user_name,
+          r.region_id::text AS region_id,
           r.status_code, r.approved_at, r.extra_json
         FROM crm.registrations r
         JOIN crm.customers c ON c.id = r.customer_id
+        LEFT JOIN channel.partners p ON p.id = r.partner_id
+        LEFT JOIN iam.users owner_user ON owner_user.id = r.owner_user_id
         WHERE r.id::text = $1 OR r.v2_source_id = $1 OR r.registration_no = $1
         LIMIT 1
         FOR UPDATE OF r, c
@@ -3676,6 +4817,30 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       );
       const row = 当前.rows[0];
       if (!row) throw new 应用错误("V3_STAGE9_NOT_FOUND", "未找到业务记录。", 404);
+      const 显式渠道编号 = 读取文本(输入, ["partnerId", "assignedPartnerId", "渠道编号"], "");
+      const 显式负责人编号 = 读取文本(
+        输入,
+        ["ownerUserId", "assignedStaffId", "assignedStaffUserId", "跟进员工编号"],
+        "",
+      );
+      if (
+        (显式渠道编号 || 显式负责人编号) &&
+        !["superadmin", "region_manager"].includes(上下文?.roleCode || "")
+      ) {
+        throw new 应用错误(
+          "V3_REGISTRATION_ASSIGNMENT_FORBIDDEN",
+          "仅区域管理员和超级管理员可以指派客户渠道及销售负责人。",
+          403,
+        );
+      }
+      const 请求渠道真实编号 = 显式渠道编号 ? await 必须查询渠道编号(client, 显式渠道编号) : "";
+      if (请求渠道真实编号 && 请求渠道真实编号 !== row.partner_id && !显式负责人编号) {
+        throw new 应用错误(
+          "V3_REGISTRATION_OWNER_REQUIRED",
+          "渠道归属已变更，请重新选择新渠道下的销售负责人。",
+          400,
+        );
+      }
       校验报备表单字段(输入);
       const 提交客户名称 = 读取文本(输入, ["customer", "customerName", "客户名称"], "");
       const 客户名称 = 提交客户名称 ? 校验客户名称(提交客户名称) : row.customer_name;
@@ -3706,13 +4871,24 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       }
       const customerId =
         提交客户名称 || 提交信用代码 !== ""
-          ? await 更新报备客户(client, row.customer_id, 客户名称, 输入)
+          ? (await 更新报备客户(client, row.customer_id, 客户名称, 输入, 用户)).customerId
           : row.customer_id;
-      const 归属 = await 解析业务归属(client, 输入, 上下文, {
+      let 归属 = await 解析业务归属(client, 输入, 上下文, {
         partnerId: row.partner_id,
         ownerUserId: row.owner_user_id,
         regionId: row.region_id,
       });
+      const 渠道已变更 = Boolean(归属.partnerId && 归属.partnerId !== row.partner_id);
+      if (渠道已变更) {
+        const 新渠道 = await 查询渠道快照(client, 归属.partnerId || "");
+        if (新渠道?.regionId) {
+          归属 = {
+            ...归属,
+            regionId: 新渠道.regionId,
+            regionName: 新渠道.regionName || 归属.regionName,
+          };
+        }
+      }
       const 请求状态 = 读取文本(输入, ["status", "状态"], "");
       const 规范后请求状态 = 请求状态 ? 规范报备状态(请求状态) : "";
       let 状态 = row.status_code;
@@ -3724,7 +4900,16 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           是渠道角色 &&
           Boolean(row.partner_id) &&
           Boolean(上下文?.partnerIds.includes(row.partner_id || ""));
-        if (规范后请求状态 === "pending" && row.status_code === "rejected" && 本渠道重提) {
+        const 角色代码 = 上下文?.roleCode || 用户?.roleCode || "";
+        const 是内部管理员 = ["superadmin", "region_manager"].includes(角色代码);
+        const 内部管理员重提 =
+          是内部管理员 &&
+          ["rejected", "cancelled", "draft"].includes(row.status_code) &&
+          (角色代码 === "superadmin" || !上下文?.regionId || row.region_id === 上下文.regionId);
+        const 允许重提 =
+          (规范后请求状态 === "pending" && row.status_code === "rejected" && 本渠道重提) ||
+          (规范后请求状态 === "pending" && 内部管理员重提);
+        if (允许重提) {
           状态 = "pending";
         } else {
           throw new 应用错误(
@@ -3740,7 +4925,25 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         ["hasOpportunity", "同时报备商机"],
         读取布尔(row.extra_json, ["hasOpportunity", "同时报备商机"], false),
       );
-      校验报备商机输入({ ...row.extra_json, ...输入 }, 同时报备商机);
+      const 报备合并数据 = { ...row.extra_json, ...输入 };
+      校验报备商机输入(报备合并数据, 同时报备商机);
+      const 区管销售 = 同时报备商机
+        ? await 校验区管销售账号(client, 读取区管销售编号(报备合并数据), 归属.regionId)
+        : null;
+      if (!归属.regionId && 区管销售?.regionId) {
+        归属 = { ...归属, regionId: 区管销售.regionId, regionName: 区管销售.regionName };
+      }
+      const 归属变更时间 = new Date().toISOString();
+      const 归属变更原因 = 读取文本(
+        输入,
+        ["changeReason", "reason", "remark", "变更原因"],
+        "客户渠道与销售负责人指派",
+      );
+      const 历史归属记录 = Array.isArray(row.extra_json.assignmentHistory)
+        ? (row.extra_json.assignmentHistory as Record<string, unknown>[])
+        : [];
+      const 归属已变更 =
+        渠道已变更 || Boolean(归属.ownerUserId && 归属.ownerUserId !== row.owner_user_id);
       const extra = {
         ...输入,
         ...(客户名称 ? { customer: 客户名称, customerName: 客户名称 } : {}),
@@ -3748,12 +4951,35 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         assignedPartnerId: 归属.partnerId || "",
         partnerName: 归属.partnerName,
         assignedPartnerName: 归属.partnerName,
+        assignedRegionManagerUserId: 区管销售?.userId || "",
+        assignedRegionManagerName: 区管销售?.displayName || "",
         ownerUserId: 归属.ownerUserId || "",
         assignedStaffId: 归属.ownerUserId || "",
         assignedStaffName: 归属.ownerUserName,
         region: 归属.regionName || 读取文本(输入, ["region", "区域"], ""),
         status: 状态,
         protectDays,
+        ...(归属已变更
+          ? {
+              assignmentHistory: [
+                ...历史归属记录,
+                {
+                  changedAt: 归属变更时间,
+                  changedById: 上下文?.userId || 用户?.userId || "",
+                  changedByName: 用户?.displayName || "",
+                  changeReason: 归属变更原因,
+                  fromPartnerId: row.partner_id || "",
+                  fromPartnerName: row.partner_name || "",
+                  toPartnerId: 归属.partnerId || "",
+                  toPartnerName: 归属.partnerName || "",
+                  fromOwnerUserId: row.owner_user_id || "",
+                  fromOwnerUserName: row.owner_user_name || "",
+                  toOwnerUserId: 归属.ownerUserId || "",
+                  toOwnerUserName: 归属.ownerUserName || "",
+                },
+              ],
+            }
+          : {}),
         ...(状态 === "approved"
           ? {
               expireAt: 计算报备保护到期日(
@@ -3811,11 +5037,40 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         });
       }
       if (状态 !== row.status_code && (状态 === "approved" || 状态 === "rejected")) {
-        await 写入报备发件箱事件(client, 报备编号, `crm.registration.${状态}`, {
-          fromStatus: row.status_code,
-          toStatus: 状态,
-          ownerUserId: 归属.ownerUserId || row.owner_user_id || "",
-          partnerId: 归属.partnerId || row.partner_id || "",
+        await 写入报备发件箱事件(
+          client,
+          报备编号,
+          `crm.registration.${状态}`,
+          {
+            fromStatus: row.status_code,
+            toStatus: 状态,
+            ownerUserId: 归属.ownerUserId || row.owner_user_id || "",
+            partnerId: 归属.partnerId || row.partner_id || "",
+          },
+          用户,
+          读取文本(输入, ["notes", "reason", "remark"], ""),
+        );
+      }
+      if (渠道已变更) {
+        await 写入审计日志(client, {
+          用户,
+          操作者编号: 上下文?.userId || 用户?.userId,
+          模块: "registrations",
+          动作: "registration.channel_changed",
+          对象类型: "registration",
+          对象编号: 报备编号,
+          对象名称: 客户名称,
+          结果: "success",
+          说明: `客户渠道归属已变更：${归属变更原因}`,
+          变更前: {
+            partnerId: row.partner_id || "",
+            partnerName: row.partner_name || "",
+          },
+          变更后: {
+            partnerId: 归属.partnerId || "",
+            partnerName: 归属.partnerName || "",
+            changeReason: 归属变更原因,
+          },
         });
       }
       if (归属.ownerUserId && 归属.ownerUserId !== row.owner_user_id) {
@@ -3828,9 +5083,16 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           对象编号: 报备编号,
           对象名称: 客户名称,
           结果: "success",
-          说明: "客户负责人已转移。",
-          变更前: { ownerUserId: row.owner_user_id || "" },
-          变更后: { ownerUserId: 归属.ownerUserId, ownerUserName: 归属.ownerUserName },
+          说明: `客户销售负责人已变更：${归属变更原因}`,
+          变更前: {
+            ownerUserId: row.owner_user_id || "",
+            ownerUserName: row.owner_user_name || "",
+          },
+          变更后: {
+            ownerUserId: 归属.ownerUserId,
+            ownerUserName: 归属.ownerUserName,
+            changeReason: 归属变更原因,
+          },
         });
         await 通知负责人转移(client, {
           目标类型: "registration",
@@ -3864,19 +5126,23 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       const reg = registrationId
         ? await client.query<{
             id: string;
+            registration_no: string | null;
             customer_id: string;
             partner_id: string | null;
             owner_user_id: string | null;
             region_id: string | null;
             status_code: string;
             customer_name: string | null;
+            extra_json: Record<string, unknown>;
           }>(
             `
-            SELECT r.id, r.customer_id, r.partner_id, r.owner_user_id, r.region_id, r.status_code,
-              c.customer_name
+            SELECT r.id, r.registration_no, r.customer_id, r.partner_id, r.owner_user_id, r.region_id, r.status_code,
+              c.customer_name, r.extra_json
             FROM crm.registrations r
             LEFT JOIN crm.customers c ON c.id = r.customer_id
-            WHERE r.id::text = $1 OR r.v2_source_id = $1 OR r.registration_no = $1
+            WHERE (r.id::text = $1 OR r.v2_source_id = $1 OR r.registration_no = $1)
+              AND r.deleted_at IS NULL
+              AND c.deleted_at IS NULL
             LIMIT 1
             `,
             [registrationId],
@@ -3894,13 +5160,26 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         读取文本(输入, ["customer", "customerName", "客户名称"], "") ||
         报备?.customer_name ||
         "阶段9测试客户";
-      const customerId = 报备?.customer_id || (await 查询或创建客户(client, 客户名称, 输入));
-      const 归属 = await 解析业务归属(client, 输入, 上下文, {
+      const customerId =
+        报备?.customer_id || (await 查询或创建客户(client, 客户名称, 输入, 用户)).customerId;
+      let 归属 = await 解析商机归属(client, 输入, 上下文, {
         partnerId: 报备?.partner_id || null,
         ownerUserId: 报备?.owner_user_id || null,
         regionId: 报备?.region_id || null,
       });
+      const 区管销售编号 = 读取区管销售编号(输入);
+      const 区管销售 = await 校验区管销售账号(client, 区管销售编号, 归属.regionId);
+      const 是渠道提交 = 是否渠道业务角色(上下文);
+      const 商机审批状态 = 是渠道提交 ? "pending" : "approved";
+      const 提交人编号 = 上下文?.userId || 用户?.userId || null;
+      if (!归属.regionId && 区管销售.regionId) {
+        归属 = { ...归属, regionId: 区管销售.regionId, regionName: 区管销售.regionName };
+      }
       const 业务类型 = 读取业务类型(输入);
+      const 来源线索 = await 解析来源线索(client, {
+        ...(报备?.extra_json || {}),
+        ...输入,
+      });
       const 关联订单标识 = 读取关联产品订单标识(输入);
       const 关联产品订单 =
         业务类型 === "maintenance"
@@ -3911,21 +5190,30 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       const result = await client.query<{ id: string }>(
         `
         INSERT INTO crm.opportunities (
-          opportunity_no, customer_id, registration_id, partner_id, owner_user_id,
-          region_id, stage_code, raw_stage_name, status_code, expected_amount,
-          business_type_code, created_at, updated_at, extra_json
+          opportunity_no, customer_id, registration_id, source_lead_id, partner_id, owner_user_id,
+          region_id, assigned_region_manager_user_id, primary_partner_id, stage_code, raw_stage_name,
+          status_code, expected_amount, business_type_code, created_at, updated_at, extra_json,
+          approval_status_code, approval_submitted_at, approval_submitted_by_user_id,
+          approval_completed_at, approval_approved_by_user_id
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'active', $9, $10, now(), now(), $11::jsonb)
+        VALUES (
+          $1, $2, $3, $4::uuid, $5, $6, $7, $8, $9, $10, $10, 'active', $11, $12, now(), now(), $13::jsonb,
+          $14, now(), $15::uuid,
+          CASE WHEN $14 = 'approved' THEN now() ELSE NULL END,
+          CASE WHEN $14 = 'approved' THEN $16::uuid ELSE NULL END
+        )
         RETURNING id
         `,
         [
           商机编号,
           customerId,
           报备?.id || null,
+          来源线索?.id || null,
           归属.partnerId,
           归属.ownerUserId,
           归属.regionId,
-          阶段,
+          区管销售?.userId || null,
+          归属.primaryPartnerId,
           阶段,
           读取数字(输入, ["amount", "预计金额"], 0),
           业务类型,
@@ -3941,13 +5229,28 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
             assignedPartnerId: 归属.partnerId || "",
             partnerName: 归属.partnerName,
             assignedPartnerName: 归属.partnerName,
+            primaryPartnerId: 归属.primaryPartnerId || "",
+            primaryPartnerName: 归属.primaryPartnerName,
+            secondaryPartnerId: 归属.secondaryPartnerId || "",
+            secondaryPartnerName: 归属.secondaryPartnerName,
             ownerUserId: 归属.ownerUserId || "",
             assignedStaffId: 归属.ownerUserId || "",
             assignedStaffName: 归属.ownerUserName,
+            assignedRegionManagerUserId: 区管销售?.userId || "",
+            assignedRegionManagerName: 区管销售?.displayName || "",
             region: 归属.regionName || 读取文本(输入, ["region", "区域"], ""),
+            leadId: 来源线索?.id || 读取文本(输入, ["leadId", "sourceLeadId"], ""),
+            leadNo: 来源线索?.leadNo || 读取文本(输入, ["leadNo"], ""),
+            leadName: 来源线索?.leadName || 读取文本(输入, ["leadName"], ""),
+            sourceLeadId: 来源线索?.id || "",
+            sourceLeadNo: 来源线索?.leadNo || "",
+            sourceLeadName: 来源线索?.leadName || "",
             createdByName: 用户?.displayName || "阶段9测试账号",
             stage: 阶段,
           }),
+          商机审批状态,
+          提交人编号,
+          区管销售.userId,
         ],
       );
       const id = 读取返回编号(result.rows[0]);
@@ -3964,6 +5267,75 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
             [id, 订单.id, 用户?.userId || null],
           );
         }
+      }
+      await 写入商机Webhook事件(client, {
+        eventType: "crm.opportunity.created",
+        opportunityId: id,
+        user: 用户,
+        changeReason: 报备?.id ? "报备关联创建商机" : "人工创建商机",
+      });
+      if (是渠道提交) {
+        const 审批结果 = await client.query<{ id: string }>(
+          `
+          INSERT INTO ops.approvals (
+            approval_type_code, target_type, target_id, applicant_user_id,
+            applicant_partner_id, assignee_user_id, status_code, extra_json
+          )
+          VALUES ('opportunity_creation', 'opportunity', $1::uuid, $2::uuid, $3::uuid, $4::uuid, 'pending', $5::jsonb)
+          RETURNING id::text AS id
+          `,
+          [
+            id,
+            提交人编号,
+            上下文?.partnerIds[0] || 归属.partnerId || null,
+            区管销售.userId,
+            JSON.stringify({
+              targetName: 读取文本(输入, ["opportunityName", "name", "商机名称"], 商机编号),
+              targetNo: 商机编号,
+              customerName: 客户名称,
+              partnerName: 归属.partnerName || "",
+              region: 归属.regionName || "",
+              regionId: 归属.regionId || "",
+              applicantName: 用户?.displayName || "",
+              assigneeName: 区管销售.displayName,
+              stepName: "待区管审批",
+            }),
+          ],
+        );
+        const 审批编号 = 审批结果.rows[0]?.id;
+        if (审批编号) {
+          await client.query(
+            "UPDATE crm.opportunities SET approval_id = $2::uuid WHERE id = $1::uuid",
+            [id, 审批编号],
+          );
+          await client.query(
+            `
+            INSERT INTO ops.approval_events (
+              approval_id, event_code, to_status_code, actor_user_id, reason, extra_json
+            )
+            VALUES ($1::uuid, 'submit', 'pending', $2::uuid, '提交商机区管审批', $3::jsonb)
+            `,
+            [
+              审批编号,
+              提交人编号,
+              JSON.stringify({ targetName: 客户名称, stepName: "待区管审批" }),
+            ],
+          );
+        }
+      } else {
+        await 确保客户内部Crm同步记录(client, {
+          customerId,
+          sourceNo: 报备?.registration_no || null,
+          sourceName: 客户名称,
+          regionManagerUserId: 区管销售.userId,
+        });
+        await 写入商机内部Crm同步记录(client, {
+          opportunityId: id,
+          customerId,
+          sourceNo: 商机编号,
+          sourceName: 读取文本(输入, ["opportunityName", "name", "商机名称"], 商机编号),
+          regionManagerUserId: 区管销售.userId,
+        });
       }
       if (报备?.id) {
         await client.query(
@@ -4013,7 +5385,16 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           name: 读取文本(输入, ["name", "商机名称"], ""),
           customerName: 客户名称,
           partnerName: 归属.partnerName,
+          primaryPartnerId: 归属.primaryPartnerId || "",
+          primaryPartnerName: 归属.primaryPartnerName,
+          secondaryPartnerId: 归属.secondaryPartnerId || "",
+          secondaryPartnerName: 归属.secondaryPartnerName,
+          regionManagerUserId: 区管销售?.userId || "",
+          regionManagerName: 区管销售?.displayName || "",
           region: 归属.regionName,
+          sourceLeadId: 来源线索?.id || "",
+          sourceLeadNo: 来源线索?.leadNo || "",
+          sourceLeadName: 来源线索?.leadName || "",
           stage: 阶段,
           amount: 读取数字(输入, ["amount", "预计金额"], 0),
           businessTypeCode: 业务类型,
@@ -4044,9 +5425,19 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         id: string;
         stage_code: string;
         raw_stage_name: string | null;
+        status_code: string;
         partner_id: string | null;
         owner_user_id: string | null;
         region_id: string | null;
+        assigned_region_manager_user_id: string | null;
+        assigned_region_manager_name: string | null;
+        primary_partner_id: string | null;
+        partner_level_code: string | null;
+        partner_name: string | null;
+        primary_partner_name: string | null;
+        owner_user_name: string | null;
+        region_name: string | null;
+        has_order: boolean;
         customer_id: string;
         customer_name: string;
         expected_amount: string | number | null;
@@ -4054,12 +5445,40 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         extra_json: Record<string, unknown>;
       }>(
         `
-        SELECT o.id::text AS id, o.stage_code, o.raw_stage_name, o.partner_id::text AS partner_id,
+        SELECT o.id::text AS id, o.stage_code, o.raw_stage_name, o.status_code,
+          o.partner_id::text AS partner_id,
           o.owner_user_id::text AS owner_user_id, o.region_id::text AS region_id,
+          o.assigned_region_manager_user_id::text AS assigned_region_manager_user_id,
+          assigned_manager.display_name AS assigned_region_manager_name,
+          o.primary_partner_id::text AS primary_partner_id,
+          COALESCE(NULLIF(NULLIF(p.partner_level_code, 'none'), ''), p.extra_json->>'partnerLevel', '') AS partner_level_code,
+          p.partner_name AS partner_name,
+          primary_partner.partner_name AS primary_partner_name,
+          COALESCE(owner_user.display_name, '') AS owner_user_name,
+          COALESCE(reg.region_name, '') AS region_name,
+          EXISTS (
+            SELECT 1
+            FROM crm.orders order_row
+            LEFT JOIN crm.quotes order_quote ON order_quote.id = order_row.quote_id
+            WHERE order_row.deleted_at IS NULL
+              AND (
+                order_quote.opportunity_id = o.id
+                OR (
+                  COALESCE(order_row.extra_json->>'opportunityUuid', '') <> ''
+                  AND pg_input_is_valid(order_row.extra_json->>'opportunityUuid', 'uuid')
+                  AND (order_row.extra_json->>'opportunityUuid')::uuid = o.id
+                )
+              )
+          ) AS has_order,
           o.customer_id::text AS customer_id, c.customer_name, o.expected_amount,
           o.business_type_code, o.extra_json
         FROM crm.opportunities o
         JOIN crm.customers c ON c.id = o.customer_id
+        LEFT JOIN channel.partners p ON p.id = o.partner_id
+        LEFT JOIN channel.partners primary_partner ON primary_partner.id = o.primary_partner_id
+        LEFT JOIN iam.users owner_user ON owner_user.id = o.owner_user_id
+        LEFT JOIN org.regions reg ON reg.id = o.region_id
+        LEFT JOIN iam.users assigned_manager ON assigned_manager.id = o.assigned_region_manager_user_id
         WHERE o.id::text = $1 OR o.v2_source_id = $1 OR o.opportunity_no = $1
         LIMIT 1
         `,
@@ -4067,6 +5486,18 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       );
       const row = 当前.rows[0];
       if (!row) throw new 应用错误("V3_STAGE9_NOT_FOUND", "未找到业务记录。", 404);
+      if (
+        上下文?.roleCode === "region_manager" &&
+        上下文.regionId &&
+        row.region_id !== 上下文.regionId
+      ) {
+        throw new 应用错误("V3_OPPORTUNITY_REGION_SCOPE_FORBIDDEN", "只能维护本区域的商机。", 403);
+      }
+      const 是渠道账号 = 是否渠道业务角色(上下文);
+      if (是渠道账号 && 上下文) {
+        await 校验渠道商机维护范围(client, 上下文, row.partner_id);
+        await 校验渠道商机受控字段(client, 输入, row);
+      }
       const 当前关联结果 = await client.query<{ product_order_id: string }>(
         `
         SELECT product_order_id::text
@@ -4077,11 +5508,94 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         [row.id],
       );
       const 当前关联订单标识 = 当前关联结果.rows.map((项) => 项.product_order_id);
-      const 归属 = await 解析业务归属(client, 输入, 上下文, {
+      let 归属 = await 解析商机归属(client, 输入, 上下文, {
         partnerId: row.partner_id,
         ownerUserId: row.owner_user_id,
         regionId: row.region_id,
+        primaryPartnerId: row.primary_partner_id,
+        deriveExistingPrimary: false,
       });
+      if (是渠道账号) {
+        // 渠道账号只能维护区管销售，渠道归属、负责人和区域必须保持原值，避免编辑资料时被静默改写。
+        const 当前渠道 = row.partner_id ? await 查询渠道层级快照(client, row.partner_id) : null;
+        归属 = {
+          ...归属,
+          partnerId: row.partner_id,
+          partnerName: row.partner_name || 当前渠道?.name || "",
+          ownerUserId: row.owner_user_id,
+          ownerUserName: row.owner_user_name || "",
+          primaryPartnerId: row.primary_partner_id,
+          primaryPartnerName: row.primary_partner_name || "",
+          secondaryPartnerId: row.partner_level_code === "secondary" ? row.partner_id : null,
+          secondaryPartnerName:
+            row.partner_level_code === "secondary" ? row.partner_name || 当前渠道?.name || "" : "",
+          regionId: 归属.regionId || 当前渠道?.regionId || null,
+          regionName: 归属.regionName || 当前渠道?.regionName || row.region_name || "",
+        };
+      }
+      const 请求区管销售编号 = 读取区管销售编号(输入);
+      let 区管销售: {
+        userId: string;
+        username: string;
+        displayName: string;
+        regionId: string;
+        regionName: string;
+      } | null = null;
+      if (是渠道账号) {
+        const 当前区管编号 = row.assigned_region_manager_user_id || "";
+        const 当前区管快照 = 当前区管编号
+          ? {
+              userId: 当前区管编号,
+              username: "",
+              displayName: row.assigned_region_manager_name || "",
+              regionId: 归属.regionId || "",
+              regionName: 归属.regionName || "",
+            }
+          : null;
+        if (!请求区管销售编号 || 请求区管销售编号 === 当前区管编号) {
+          区管销售 = 当前区管快照;
+        } else {
+          if (row.has_order) {
+            throw new 应用错误(
+              "V3_OPPORTUNITY_REGION_MANAGER_LOCKED_BY_ORDER",
+              "该商机已创建订单，区管销售只能在订单创建前由渠道维护，请联系区管或超级管理员处理。",
+              403,
+            );
+          }
+          if (!归属.regionId) {
+            throw new 应用错误(
+              "V3_OPPORTUNITY_REGION_MANAGER_REGION_REQUIRED",
+              "商机缺少所属区域，无法维护区管销售，请先补充商机区域。",
+              400,
+            );
+          }
+          区管销售 = await 校验区管销售账号(client, 请求区管销售编号, 归属.regionId);
+        }
+      } else {
+        区管销售 = 请求区管销售编号
+          ? await 校验区管销售账号(client, 请求区管销售编号, 归属.regionId)
+          : row.assigned_region_manager_user_id
+            ? await 校验区管销售账号(client, row.assigned_region_manager_user_id, 归属.regionId)
+            : null;
+        if (!归属.regionId && 区管销售?.regionId) {
+          归属 = { ...归属, regionId: 区管销售.regionId, regionName: 区管销售.regionName };
+        }
+        if (区管销售 && 归属.regionId && !请求区管销售编号 && row.assigned_region_manager_user_id) {
+          // 区域调整后原区管不在新区域时，必须重新选择，不能把旧负责人带到新区域。
+          const 原区管仍有效 = await 校验区管销售账号(
+            client,
+            row.assigned_region_manager_user_id,
+            归属.regionId,
+          ).catch(() => null);
+          if (!原区管仍有效) {
+            throw new 应用错误(
+              "V3_OPPORTUNITY_REGION_MANAGER_RECONFIRM_REQUIRED",
+              "商机区域已变更，请重新选择新区域的区管销售。",
+              400,
+            );
+          }
+        }
+      }
       const 变更原因 = 读取文本(输入, ["changeReason", "reason", "变更原因"], "");
       if (!变更原因) {
         throw new 应用错误(
@@ -4122,7 +5636,9 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       const 下一步计划 = 读取文本(输入, ["nextStep", "下一步计划"], "");
       const 跟进附件 = 读取商机跟进附件(输入);
       const 客户名称 = 读取文本(输入, ["customer", "customerName", "客户名称"], "");
-      const customerId = 客户名称 ? await 查询或创建客户(client, 客户名称, 输入) : row.customer_id;
+      const customerId = 客户名称
+        ? (await 查询或创建客户(client, 客户名称, 输入, 用户)).customerId
+        : row.customer_id;
       const 业务类型 = 读取业务类型(
         输入,
         undefined,
@@ -4150,6 +5666,11 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         expectedClose: 读取文本(row.extra_json, ["expectedClose"], ""),
         stage: row.stage_code,
         partnerId: row.partner_id || "",
+        primaryPartnerId:
+          row.primary_partner_id ||
+          (row.partner_level_code === "primary" ? row.partner_id || "" : ""),
+        secondaryPartnerId: row.partner_level_code === "secondary" ? row.partner_id || "" : "",
+        regionManagerUserId: row.assigned_region_manager_user_id || "",
         ownerUserId: row.owner_user_id || "",
         regionId: row.region_id || "",
         businessTypeCode: 规范业务类型(row.business_type_code, "product"),
@@ -4168,6 +5689,9 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
             : 变更前.expectedClose,
         stage: 阶段,
         partnerId: 归属.partnerId || "",
+        primaryPartnerId: 归属.primaryPartnerId || "",
+        secondaryPartnerId: 归属.secondaryPartnerId || "",
+        regionManagerUserId: 区管销售?.userId || "",
         ownerUserId: 归属.ownerUserId || "",
         regionId: 归属.regionId || "",
         businessTypeCode: 业务类型,
@@ -4179,6 +5703,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           String(变更后[字段 as keyof typeof 变更后]),
       );
       if (content) 变更字段.push("followup");
+      const 普通变更字段 = 变更字段.filter((字段) => 字段 !== "stage" && 字段 !== "followup");
       await client.query(
         `
         UPDATE crm.opportunities
@@ -4187,14 +5712,16 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           partner_id = $3::uuid,
           owner_user_id = $4::uuid,
           region_id = $5::uuid,
-          stage_code = $6,
-          raw_stage_name = $7,
-          status_code = $8,
-          expected_amount = $9,
-          business_type_code = $10,
+          assigned_region_manager_user_id = $6::uuid,
+          primary_partner_id = $7::uuid,
+          stage_code = $8,
+          raw_stage_name = $9,
+          status_code = $10,
+          expected_amount = $11,
+          business_type_code = $12,
           updated_at = now(),
           row_version = row_version + 1,
-          extra_json = extra_json || $11::jsonb
+          extra_json = extra_json || $13::jsonb
         WHERE id::text = $1 OR v2_source_id = $1 OR opportunity_no = $1
         `,
         [
@@ -4203,6 +5730,8 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           归属.partnerId,
           归属.ownerUserId,
           归属.regionId,
+          区管销售?.userId || null,
+          归属.primaryPartnerId,
           阶段,
           阶段,
           状态,
@@ -4219,6 +5748,12 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
             assignedPartnerId: 归属.partnerId || "",
             partnerName: 归属.partnerName,
             assignedPartnerName: 归属.partnerName,
+            primaryPartnerId: 归属.primaryPartnerId || "",
+            primaryPartnerName: 归属.primaryPartnerName,
+            secondaryPartnerId: 归属.secondaryPartnerId || "",
+            secondaryPartnerName: 归属.secondaryPartnerName,
+            assignedRegionManagerUserId: 区管销售?.userId || "",
+            assignedRegionManagerName: 区管销售?.displayName || "",
             ownerUserId: 归属.ownerUserId || "",
             assignedStaffId: 归属.ownerUserId || "",
             assignedStaffName: 归属.ownerUserName,
@@ -4253,6 +5788,79 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
             changeReason: 变更原因,
             followup: content || undefined,
             followupAttachmentNames: 跟进附件.map((项) => 项.文件名),
+          },
+        });
+      }
+      if (变更前.regionManagerUserId !== 变更后.regionManagerUserId) {
+        await 写入审计日志(client, {
+          用户,
+          操作者编号: 上下文?.userId || 用户?.userId,
+          模块: "opportunities",
+          动作: "opportunity.region_manager_changed",
+          对象类型: "opportunity",
+          对象编号: row.id,
+          对象名称: 变更后.name || 变更前.name || row.id,
+          结果: "success",
+          说明: `商机区管销售已变更：${变更原因}`,
+          变更前: {
+            assignedRegionManagerUserId: 变更前.regionManagerUserId,
+            assignedRegionManagerName: row.assigned_region_manager_name || "",
+          },
+          变更后: {
+            assignedRegionManagerUserId: 变更后.regionManagerUserId,
+            assignedRegionManagerName: 区管销售?.displayName || "",
+            changeReason: 变更原因,
+          },
+        });
+      }
+      if (
+        变更前.primaryPartnerId !== 变更后.primaryPartnerId ||
+        变更前.secondaryPartnerId !== 变更后.secondaryPartnerId
+      ) {
+        await 写入审计日志(client, {
+          用户,
+          操作者编号: 上下文?.userId || 用户?.userId,
+          模块: "opportunities",
+          动作: "opportunity.channel_changed",
+          对象类型: "opportunity",
+          对象编号: row.id,
+          对象名称: 变更后.name || 变更前.name || row.id,
+          结果: "success",
+          说明: `商机渠道归属已变更：${变更原因}`,
+          变更前: {
+            primaryPartnerId: 变更前.primaryPartnerId,
+            secondaryPartnerId: 变更前.secondaryPartnerId,
+            partnerId: row.partner_id || "",
+          },
+          变更后: {
+            primaryPartnerId: 变更后.primaryPartnerId,
+            secondaryPartnerId: 变更后.secondaryPartnerId,
+            primaryPartnerName: 归属.primaryPartnerName,
+            secondaryPartnerName: 归属.secondaryPartnerName,
+            partnerId: 归属.partnerId || "",
+            partnerName: 归属.partnerName,
+            changeReason: 变更原因,
+          },
+        });
+      }
+      if (变更前.ownerUserId !== 变更后.ownerUserId) {
+        await 写入审计日志(client, {
+          用户,
+          操作者编号: 上下文?.userId || 用户?.userId,
+          模块: "opportunities",
+          动作: "opportunity.owner_changed",
+          对象类型: "opportunity",
+          对象编号: row.id,
+          对象名称: 变更后.name || 变更前.name || row.id,
+          结果: "success",
+          说明: `商机跟进员工已变更：${变更原因}`,
+          变更前: {
+            ownerUserId: 变更前.ownerUserId,
+          },
+          变更后: {
+            ownerUserId: 变更后.ownerUserId,
+            ownerUserName: 归属.ownerUserName,
+            changeReason: 变更原因,
           },
         });
       }
@@ -4316,7 +5924,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       }
       if (content) {
         const 操作人编号 = await 查询操作人编号(client, 用户);
-        await client.query(
+        const 跟进结果 = await client.query<{ id: string }>(
           `
           INSERT INTO crm.opportunity_followups (
             opportunity_id, actor_user_id, followup_at, content, next_action_at, extra_json
@@ -4324,6 +5932,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           VALUES (
             $1::uuid, $2::uuid, now(), $3, NULL, $4::jsonb
           )
+          RETURNING id::text AS id
           `,
           [
             row.id,
@@ -4338,6 +5947,49 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
             }),
           ],
         );
+        const 跟进编号 = 跟进结果.rows[0]?.id;
+        if (跟进编号) {
+          await 写入商机跟进Webhook事件(client, {
+            opportunityId: row.id,
+            followupId: 跟进编号,
+            user: 用户,
+            changeReason: 变更原因,
+          });
+        }
+      }
+      if (普通变更字段.length) {
+        await 写入商机Webhook事件(client, {
+          eventType: "crm.opportunity.updated",
+          opportunityId: row.id,
+          user: 用户,
+          changeReason: 变更原因,
+          changedFields: 普通变更字段,
+        });
+      }
+      if (变更前.stage !== 变更后.stage) {
+        await 写入商机Webhook事件(client, {
+          eventType: "crm.opportunity.stage.changed",
+          opportunityId: row.id,
+          user: 用户,
+          changeReason: 变更原因,
+          changedFields: ["stage"],
+        });
+      }
+      if (row.status_code !== 状态 && 状态 === "won") {
+        await 写入商机Webhook事件(client, {
+          eventType: "crm.opportunity.won",
+          opportunityId: row.id,
+          user: 用户,
+          changeReason: 变更原因,
+        });
+      }
+      if (row.status_code !== 状态 && 状态 === "lost") {
+        await 写入商机Webhook事件(client, {
+          eventType: "crm.opportunity.lost",
+          opportunityId: row.id,
+          user: 用户,
+          changeReason: 变更原因,
+        });
       }
       await client.query("COMMIT");
       return this.查询详情("opportunities", id, 用户);
@@ -4349,7 +6001,11 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
     }
   }
 
-  public async 试算报价(输入: Record<string, unknown>): Promise<报价试算结果> {
+  public async 试算报价(
+    输入: Record<string, unknown>,
+    用户: 当前业务用户 | null = null,
+    选项: { 应用价格调整?: boolean } = {},
+  ): Promise<报价试算结果> {
     const endpoints = 读取报价端点数量(输入);
     const productIds = 读取文本数组(输入, ["productIds", "products", "产品编号"]);
     const 硬件输入 = 规范硬件数量输入(输入);
@@ -4361,6 +6017,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         ? await this.pool.query<{
             id: string;
             v2_source_id: string | null;
+            legacy_id: string | null;
             business_code: string | null;
             名称: string;
             类型: string;
@@ -4369,12 +6026,14 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
             unit_name: string | null;
             category_code: string | null;
             product_type_code: string | null;
+            module_code: string | null;
           }>(
             `
-            SELECT f.id::text, f.v2_source_id, f.feature_code AS business_code,
+            SELECT f.id::text, f.v2_source_id, f.extra_json->>'id' AS legacy_id,
+              f.feature_code AS business_code,
               f.feature_name AS "名称", '功能模块' AS "类型", 'feature'::text AS "产品引用类型",
               f.list_price AS "单价", f.unit_name,
-              c.category_code, c.product_type_code
+              c.category_code, c.product_type_code, m.module_code
             FROM catalog.product_features f
             LEFT JOIN catalog.product_modules m ON m.id = f.module_id
             LEFT JOIN catalog.product_categories c ON c.id = m.category_id
@@ -4383,16 +6042,20 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
               AND COALESCE(m.status_code, '') <> 'archived'
               AND COALESCE(c.status_code, '') <> 'archived'
             UNION ALL
-            SELECT h.id::text, h.v2_source_id, h.hardware_code AS business_code,
+            SELECT h.id::text, h.v2_source_id, NULL::text AS legacy_id,
+              h.hardware_code AS business_code,
               h.hardware_name AS "名称", '硬件产品' AS "类型", 'hardware'::text AS "产品引用类型",
-              h.list_price AS "单价", h.unit_name, NULL::text AS category_code, 'hardware'::text AS product_type_code
+              h.list_price AS "单价", h.unit_name, NULL::text AS category_code,
+              'hardware'::text AS product_type_code, NULL::text AS module_code
             FROM catalog.hardware_products h
             WHERE (h.id::text = ANY($1) OR h.v2_source_id = ANY($1) OR h.hardware_code = ANY($1))
               AND h.status_code <> 'archived'
             UNION ALL
-            SELECT p.id::text, p.v2_source_id, p.package_code AS business_code,
+            SELECT p.id::text, p.v2_source_id, NULL::text AS legacy_id,
+              p.package_code AS business_code,
               p.package_name AS "名称", '产品套餐' AS "类型", 'package'::text AS "产品引用类型",
-              p.list_price AS "单价", NULL::text AS unit_name, NULL::text AS category_code, NULL::text AS product_type_code
+              p.list_price AS "单价", NULL::text AS unit_name, NULL::text AS category_code,
+              NULL::text AS product_type_code, NULL::text AS module_code
             FROM catalog.product_packages p
             WHERE (p.id::text = ANY($1) OR p.v2_source_id = ANY($1) OR p.package_code = ANY($1))
               AND p.status_code <> 'archived'
@@ -4414,10 +6077,19 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
     const 逐项数量 = 读取逐项数量输入(输入);
     const items: 报价试算结果["items"] = rows.rows.map((项) => {
       const 单价 = Number(项.单价) || 0;
+      const 是标准维保 = 是标准维保服务({
+        v2SourceId: 项.v2_source_id,
+        业务编码: 项.business_code,
+        额外标识: 项.legacy_id,
+      });
       const 数量 =
         硬件数量.get(项.id) ??
         取逐项数量(项, 逐项数量) ??
-        (String(项.unit_name || "").includes("端点") ? endpoints : 1);
+        (是标准维保
+          ? 标准维保默认月数
+          : String(项.unit_name || "").includes("端点")
+            ? endpoints
+            : 1);
       const itemTypeCode = (
         项.产品引用类型 === "hardware"
           ? "hardware"
@@ -4502,13 +6174,62 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         };
       }
     }
-    const 定价上下文 = await this.解析试算定价上下文(输入);
+    const 定价上下文 = await this.解析试算定价上下文(输入, 用户);
+    const 行映射 = new Map(rows.rows.map((项) => [项.id, 项]));
+    const 标准维保项目 = items.find((项目) => {
+      const 行 = 行映射.get(项目.id);
+      return Boolean(
+        行 &&
+        是标准维保服务({
+          v2SourceId: 行.v2_source_id,
+          业务编码: 行.business_code,
+          额外标识: 行.legacy_id,
+        }),
+      );
+    });
     const 渠道价格参考 = { 标准价: 0, 区域覆盖价: 0, 一级: 0, 二级: 0 };
+    const 调价参考: 报价调价参考项[] = [];
+    const 分层金额 = new Map<
+      string,
+      { 标准: number; 区域: number; 当前: number; 一级: number; 二级: number }
+    >();
+    let 标准维保产品配置: 产品定价配置行 | null = null;
     for (const 项目 of items) {
-      if (!项目.产品引用类型) continue;
+      if (!项目.产品引用类型) {
+        调价参考.push({
+          standardUnitPrice: 项目.单价,
+          primaryUnitPrice: 项目.单价,
+          secondaryUnitPrice: 项目.单价,
+        });
+        continue;
+      }
       const 产品配置 = await 读取产品定价配置(this.pool, 项目.产品引用类型, 项目.id);
-      if (!产品配置) continue;
+      if (!产品配置) {
+        调价参考.push({
+          standardUnitPrice: 项目.单价,
+          primaryUnitPrice: 项目.单价,
+          secondaryUnitPrice: 项目.单价,
+        });
+        continue;
+      }
       const 定价明细 = 计算产品定价明细(产品配置, 项目.数量, 定价上下文);
+      const 一级定价 = 计算产品定价明细(产品配置, 项目.数量, {
+        region: 定价上下文.region ?? "",
+        partnerLevel: "primary",
+      });
+      const 二级定价 = 计算产品定价明细(产品配置, 项目.数量, {
+        region: 定价上下文.region ?? "",
+        partnerLevel: "secondary",
+      });
+      if (项目 === 标准维保项目) {
+        标准维保产品配置 = 产品配置;
+        调价参考.push({
+          standardUnitPrice: 定价明细.标准单价,
+          primaryUnitPrice: 一级定价.最终单价,
+          secondaryUnitPrice: 二级定价.最终单价,
+        });
+        continue;
+      }
       项目.定价明细 = 定价明细;
       项目.extraJson = {
         ...(项目.extraJson || {}),
@@ -4521,18 +6242,178 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       }
       渠道价格参考.标准价 += 定价明细.标准单价 * 项目.数量;
       渠道价格参考.区域覆盖价 += (定价明细.区域覆盖单价 ?? 定价明细.标准单价) * 项目.数量;
-      渠道价格参考.一级 +=
-        计算产品定价明细(产品配置, 项目.数量, {
-          region: 定价上下文.region ?? "",
-          partnerLevel: "primary",
-        }).最终单价 * 项目.数量;
-      渠道价格参考.二级 +=
-        计算产品定价明细(产品配置, 项目.数量, {
-          region: 定价上下文.region ?? "",
-          partnerLevel: "secondary",
-        }).最终单价 * 项目.数量;
+      渠道价格参考.一级 += 一级定价.最终单价 * 项目.数量;
+      渠道价格参考.二级 += 二级定价.最终单价 * 项目.数量;
+      const 行 = 行映射.get(项目.id);
+      if (行?.module_code) {
+        分层金额.set(项目.id, {
+          标准: 定价明细.标准单价 * 项目.数量,
+          区域: (定价明细.区域覆盖单价 ?? 定价明细.标准单价) * 项目.数量,
+          当前: 定价明细.最终单价 * 项目.数量,
+          一级: 一级定价.最终单价 * 项目.数量,
+          二级: 二级定价.最终单价 * 项目.数量,
+        });
+      }
+      调价参考.push({
+        standardUnitPrice: 定价明细.标准单价,
+        primaryUnitPrice: 一级定价.最终单价,
+        secondaryUnitPrice: 二级定价.最终单价,
+      });
     }
-    const total = Math.round(items.reduce((合计, 项) => 合计 + 项.小计, 0) * 100) / 100;
+    if (标准维保项目 && 标准维保产品配置) {
+      const 计费基数: 标准维保计费基数[] = [];
+      for (const 项目 of items) {
+        if (项目 === 标准维保项目) continue;
+        const 行 = 行映射.get(项目.id);
+        const 金额 = 分层金额.get(项目.id);
+        if (!行?.module_code || !金额) continue;
+        计费基数.push({
+          模块编码: 行.module_code,
+          功能标识: [行.id, 行.v2_source_id, 行.business_code, 行.legacy_id],
+          标准金额: 金额.标准,
+          区域金额: 金额.区域,
+          当前金额: 金额.当前,
+          一级金额: 金额.一级,
+          二级金额: 金额.二级,
+        });
+      }
+      const 维保金额 = 计算标准维保金额(
+        计费基数,
+        解析标准维保费率配置(标准维保产品配置.extra_json),
+        标准维保项目.数量,
+      );
+      标准维保项目.数量 = 维保金额.月数;
+      标准维保项目.单价 = 维保金额.当前单价;
+      标准维保项目.publicUnitPrice = 维保金额.当前单价;
+      标准维保项目.小计 = 维保金额.当前;
+      标准维保项目.定价明细 = {
+        标准单价: 维保金额.标准单价,
+        区域覆盖单价: 维保金额.区域单价,
+        渠道比例: null,
+        最终单价: 维保金额.当前单价,
+        命中说明: [`标准维保服务按其他软件模块金额计提，${维保金额.月数} 个月`],
+        规则版本: `STD-MAINTENANCE-${crypto
+          .createHash("sha256")
+          .update(JSON.stringify({ 计费基数, 月数: 维保金额.月数 }), "utf8")
+          .digest("hex")
+          .slice(0, 12)
+          .toUpperCase()}`,
+        规则生效时间: "",
+      };
+      标准维保项目.extraJson = {
+        ...(标准维保项目.extraJson || {}),
+        pricingBreakdown: 标准维保项目.定价明细,
+        standardMaintenanceMonths: 维保金额.月数,
+      };
+      渠道价格参考.标准价 += 维保金额.标准;
+      渠道价格参考.区域覆盖价 += 维保金额.区域;
+      渠道价格参考.一级 += 维保金额.一级;
+      渠道价格参考.二级 += 维保金额.二级;
+      const 维保参考序号 = items.indexOf(标准维保项目);
+      if (维保参考序号 >= 0) {
+        调价参考[维保参考序号] = {
+          standardUnitPrice: 维保金额.标准单价,
+          primaryUnitPrice: 维保金额.一级单价,
+          secondaryUnitPrice: 维保金额.二级单价,
+        };
+      }
+    }
+    let total = Math.round(items.reduce((合计, 项) => 合计 + 项.小计, 0) * 100) / 100;
+    const 报价类型 = 解析报价类型(
+      读取文本(输入, ["quoteTypeCode", "quoteType", "报价类型"], "channel_distribution"),
+    );
+    const 调价请求 = 解析报价价格调整(输入);
+    let 价格调整: 报价调价信息 | undefined;
+    if (报价类型 === "standard") {
+      if (调价请求) {
+        throw new 应用错误(
+          "V3_QUOTE_PRICE_ADJUST_STANDARD_FORBIDDEN",
+          "标准产品报价不参与折扣调整，订单价格由区管在审批环节补充。",
+          400,
+        );
+      }
+    } else if (用户) {
+      const 当前用户 = await this.解析当前用户上下文(用户);
+      const 操作人: 报价调价操作人 | null = 当前用户
+        ? {
+            username: 当前用户.username,
+            displayName: 当前用户.displayName,
+            roleCode: 当前用户.roleCode,
+            regionName: 当前用户.regionName,
+          }
+        : null;
+      if (调价请求) 校验报价调价权限(操作人, String(定价上下文.region ?? ""));
+      const 报价编号 = 读取文本(输入, ["quoteId", "报价编号"], "");
+      let 历史保留金额 = 0;
+      if (操作人 && !是否渠道业务角色(当前用户) && 报价编号) {
+        const 已存金额 = await this.pool.query<{ total_amount: string | number | null }>(
+          "SELECT total_amount FROM crm.quotes WHERE id::text = $1 LIMIT 1",
+          [报价编号],
+        );
+        const 金额值 = Number(已存金额.rows[0]?.total_amount);
+        if (Number.isFinite(金额值) && 金额值 > 0) 历史保留金额 = 金额值;
+      }
+      if (操作人 && !是否渠道业务角色(当前用户)) {
+        if (调价请求 && 选项.应用价格调整 !== false) {
+          const 调价结果 = 应用报价价格调整(
+            items,
+            调价参考,
+            调价请求,
+            操作人,
+            String(定价上下文.region ?? ""),
+            { 历史保留金额 },
+          );
+          total = 调价结果.总额;
+          价格调整 = 调价结果.信息;
+        } else {
+          价格调整 = 应用报价价格调整(
+            items,
+            调价参考,
+            null,
+            操作人,
+            String(定价上下文.region ?? ""),
+          ).信息;
+        }
+      } else if (操作人) {
+        // 渠道端编辑已调价报价时，重新试算必须沿用内部已保存的折扣，不能把规则价直接展示给渠道。
+        const 渠道编号 = 当前用户?.partnerIds.filter(Boolean) || [];
+        if (!调价请求 && 选项.应用价格调整 !== false && 报价编号 && 渠道编号.length) {
+          const 已存 = await this.pool.query<{
+            total_amount: string | number | null;
+            extra_json: Record<string, unknown> | null;
+          }>(
+            `SELECT total_amount, extra_json FROM crm.quotes
+              WHERE id::text = $1 AND partner_id = ANY($2::uuid[])
+              LIMIT 1`,
+            [报价编号, 渠道编号],
+          );
+          const 已存调价 = (已存.rows[0]?.extra_json?.priceAdjustment || {}) as Record<
+            string,
+            unknown
+          >;
+          const 保留请求 = 已存调价.已调整 === true ? 读取已存报价调价请求(已存调价) : null;
+          if (保留请求) {
+            const 保留结果 = 应用报价价格调整(
+              items,
+              调价参考,
+              保留请求,
+              null,
+              String(定价上下文.region ?? ""),
+              {
+                跳过权限校验: true,
+                历史保留金额: Number(已存.rows[0]?.total_amount) || 0,
+              },
+            );
+            total = 保留结果.总额;
+            价格调整 = {
+              ...保留结果.信息,
+              操作人: String(已存调价.操作人 || ""),
+              操作人角色: String(已存调价.操作人角色 || ""),
+            };
+          }
+        }
+      }
+    }
     const 工作量 = await this.计算数据库工作量(ids, endpoints);
     const 渠道层级 = String(定价上下文.partnerLevel ?? "");
     return {
@@ -4561,41 +6442,133 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         一级: Math.round(渠道价格参考.一级 * 100) / 100,
         二级: Math.round(渠道价格参考.二级 * 100) / 100,
       },
+      ...(价格调整 ? { 价格调整 } : {}),
     };
   }
 
   /** 试算预览与创建/更新报价保持同一取价口径：区域覆盖价 → 渠道等级价 → 阶梯价 → 固定价。 */
-  private async 解析试算定价上下文(输入: Record<string, unknown>): Promise<订单重提定价上下文> {
+  private async 解析试算定价上下文(
+    输入: Record<string, unknown>,
+    用户: 当前业务用户 | null = null,
+  ): Promise<订单重提定价上下文> {
     const 上下文: 订单重提定价上下文 = {
       region: 读取文本(输入, ["region", "区域"], ""),
     };
     const 商机编号 = 读取文本(输入, ["opportunityId", "oppId", "商机编号"], "");
-    if (!商机编号) return 上下文;
+    if (商机编号) {
+      const result = await this.pool.query<{
+        partner_level_code: string | null;
+        partner_extra_json: Record<string, unknown> | null;
+        region_name: string | null;
+      }>(
+        `
+        SELECT p.partner_level_code, p.extra_json AS partner_extra_json,
+          COALESCE(reg.region_name, p.extra_json->>'region', '') AS region_name
+        FROM crm.opportunities o
+        LEFT JOIN channel.partners p ON p.id = o.partner_id
+        LEFT JOIN org.regions reg ON reg.id = p.region_id
+        WHERE o.id::text = $1 OR o.v2_source_id = $1 OR o.opportunity_no = $1
+        LIMIT 1
+        `,
+        [商机编号],
+      );
+      const 行 = result.rows[0];
+      if (!行) return 上下文;
+      const 渠道扩展 = 行.partner_extra_json || {};
+      上下文.partnerLevel =
+        行.partner_level_code && 行.partner_level_code !== "none"
+          ? 行.partner_level_code
+          : 读取文本(渠道扩展, ["partnerLevel", "level"], "");
+      上下文.region = 上下文.region || 行.region_name || "";
+      return 上下文;
+    }
+
+    // 快速报价不关联商机，必须由服务端按当前登录账号解析区域和渠道层级。
+    // 渠道用户提交的 region 一律不可信，避免通过改请求参数读取其他区域价格。
+    const 用户定价 = await this.解析用户试算定价上下文(用户);
+    if (!用户定价) return 上下文;
+    if (用户定价.是渠道用户) {
+      上下文.region = 用户定价.region;
+      上下文.partnerLevel = 用户定价.partnerLevel;
+      上下文.partnerId = 用户定价.partnerId;
+      return 上下文;
+    }
+    上下文.region = 上下文.region || 用户定价.region;
+    return 上下文;
+  }
+
+  /** 解析当前账号的渠道归属；内部管理员只取所属区域，不注入渠道层级。 */
+  private async 解析用户试算定价上下文(用户: 当前业务用户 | null): Promise<{
+    是渠道用户: boolean;
+    partnerId: string | null;
+    partnerLevel: string;
+    region: string;
+  } | null> {
+    if (!用户) return null;
+    const 当前用户 = await this.解析当前用户上下文(用户);
+    if (!当前用户) return null;
+    const 是渠道用户 =
+      ["partner_admin", "staff"].includes(当前用户.roleCode) ||
+      当前用户.dataScopeCode === "partner";
+    if (!是渠道用户) {
+      return {
+        是渠道用户: false,
+        partnerId: null,
+        partnerLevel: "",
+        region: 当前用户.regionName || "",
+      };
+    }
+
+    const 伙伴编号 = 当前用户.partnerIds.filter(Boolean);
+    const 伙伴外部编号 = 当前用户.partnerExternalIds.filter(Boolean);
+    if (!伙伴编号.length && !伙伴外部编号.length) {
+      return {
+        是渠道用户: true,
+        partnerId: null,
+        partnerLevel: "",
+        region: 当前用户.regionName || "",
+      };
+    }
+
     const result = await this.pool.query<{
+      id: string;
       partner_level_code: string | null;
       partner_extra_json: Record<string, unknown> | null;
       region_name: string | null;
     }>(
       `
-      SELECT p.partner_level_code, p.extra_json AS partner_extra_json,
+      SELECT p.id::text AS id, p.partner_level_code, p.extra_json AS partner_extra_json,
         COALESCE(reg.region_name, p.extra_json->>'region', '') AS region_name
-      FROM crm.opportunities o
-      LEFT JOIN channel.partners p ON p.id = o.partner_id
+      FROM channel.partners p
       LEFT JOIN org.regions reg ON reg.id = p.region_id
-      WHERE o.id::text = $1 OR o.v2_source_id = $1 OR o.opportunity_no = $1
+      WHERE p.status_code = 'active'
+        AND (
+          (cardinality($1::uuid[]) > 0 AND p.id = ANY($1::uuid[]))
+          OR (
+            cardinality($2::text[]) > 0
+            AND (p.v2_source_id = ANY($2::text[]) OR p.partner_code = ANY($2::text[]))
+          )
+        )
+      ORDER BY
+        CASE WHEN p.partner_level_code IN ('primary', 'secondary') THEN 0 ELSE 1 END,
+        p.created_at,
+        p.id
       LIMIT 1
       `,
-      [商机编号],
+      [伙伴编号, 伙伴外部编号],
     );
     const 行 = result.rows[0];
-    if (!行) return 上下文;
-    const 渠道扩展 = 行.partner_extra_json || {};
-    上下文.partnerLevel =
-      行.partner_level_code && 行.partner_level_code !== "none"
+    const 渠道扩展 = 行?.partner_extra_json || {};
+    const 渠道层级 =
+      行?.partner_level_code && 行.partner_level_code !== "none"
         ? 行.partner_level_code
         : 读取文本(渠道扩展, ["partnerLevel", "level"], "");
-    上下文.region = 上下文.region || 行.region_name || "";
-    return 上下文;
+    return {
+      是渠道用户: true,
+      partnerId: 行?.id || null,
+      partnerLevel: 渠道层级,
+      region: 行?.region_name || 当前用户.regionName || "",
+    };
   }
 
   public async 创建报价(
@@ -4603,6 +6576,14 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
     用户: 当前业务用户 | null,
   ): Promise<阶段9记录> {
     const 当前用户上下文 = await this.解析当前用户上下文(用户);
+    const 调价操作人: 报价调价操作人 | null = 当前用户上下文
+      ? {
+          username: 当前用户上下文.username,
+          displayName: 当前用户上下文.displayName,
+          roleCode: 当前用户上下文.roleCode,
+          regionName: 当前用户上下文.regionName,
+        }
+      : null;
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -4619,15 +6600,18 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         opportunity_no: string | null;
         customer_name: string | null;
         business_type_code: string | null;
+        approval_status_code: string;
       }>(
         `
         SELECT o.id, o.customer_id, o.partner_id, o.owner_user_id, u.username::text AS owner_username,
           o.status_code, o.stage_code, o.region_id::text AS opportunity_region_id,
-          o.opportunity_no, c.customer_name, o.business_type_code
+          o.opportunity_no, c.customer_name, o.business_type_code, o.approval_status_code
         FROM crm.opportunities o
         LEFT JOIN iam.users u ON u.id = o.owner_user_id
         LEFT JOIN crm.customers c ON c.id = o.customer_id
-        WHERE o.id::text = $1 OR o.v2_source_id = $1 OR o.opportunity_no = $1
+        WHERE (o.id::text = $1 OR o.v2_source_id = $1 OR o.opportunity_no = $1)
+          AND o.deleted_at IS NULL
+          AND (c.id IS NULL OR c.deleted_at IS NULL)
         LIMIT 1
         `,
         [opportunityId],
@@ -4640,10 +6624,25 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           409,
         );
       }
-      const 试算 = await this.试算报价(输入);
+      if (商机 && 商机.approval_status_code !== "approved") {
+        throw new 应用错误(
+          "V3_OPPORTUNITY_APPROVAL_REQUIRED",
+          "商机尚未通过区管审批，不能创建报价单。",
+          409,
+        );
+      }
+      const 试算 = await this.试算报价(输入, 用户, { 应用价格调整: false });
       const 报价类型 = 解析报价类型(
         读取文本(输入, ["quoteTypeCode", "quoteType", "报价类型"], "channel_distribution"),
       );
+      const 调价请求 = 解析报价价格调整(输入);
+      if (报价类型 === "standard" && 调价请求) {
+        throw new 应用错误(
+          "V3_QUOTE_PRICE_ADJUST_STANDARD_FORBIDDEN",
+          "标准产品报价不参与折扣调整，订单价格由区管在审批环节补充。",
+          400,
+        );
+      }
       const 标准原价 = 计算报价标准原价(试算.items, 试算.total);
       const 业务类型 = 商机 ? 规范业务类型(商机.business_type_code, "product") : "product";
       if (业务类型 === "maintenance") {
@@ -4663,6 +6662,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
             FROM crm.maintenance_opportunity_product_orders relation
             JOIN crm.orders po ON po.id = relation.product_order_id
             WHERE relation.opportunity_id = $1::uuid
+              AND po.deleted_at IS NULL
             ORDER BY relation.created_at, po.id
             `,
             [商机.id],
@@ -4676,6 +6676,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
             }))
           : [];
       let 报价区域编号 = 商机?.opportunity_region_id || null;
+      let 调价参考: 报价调价参考项[] = [];
       if (报价类型 === "channel_distribution" && 商机?.partner_id && 试算.items.length) {
         const 渠道结果 = await client.query<{
           partner_level_code: string | null;
@@ -4711,12 +6712,50 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
               : 读取文本(渠道扩展, ["partnerLevel", "level"], ""),
           region: 读取文本(输入, ["region", "区域"], "") || 渠道?.region_name || "",
         };
-        试算.total = await 应用渠道定价到报价明细(client, 试算.items, 定价上下文);
+        const 渠道定价结果 = await 应用渠道定价到报价明细(client, 试算.items, 定价上下文);
+        试算.total = 渠道定价结果.总额;
+        调价参考 = 渠道定价结果.参考;
+      } else if (报价类型 === "channel_distribution" && 调价请求 && 试算.items.length) {
+        调价参考 = await 计算报价调价参考(client, 试算.items, {
+          partnerLevel: 试算.定价上下文?.渠道层级 || "",
+          region: 试算.定价上下文?.区域 || 读取文本(输入, ["region", "区域"], ""),
+        });
+      }
+      if (
+        报价类型 === "channel_distribution" &&
+        调价操作人 &&
+        !是否渠道业务角色(当前用户上下文) &&
+        !调价请求 &&
+        试算.items.length
+      ) {
+        if (!调价参考.length) {
+          调价参考 = await 计算报价调价参考(client, 试算.items, {
+            partnerLevel: 试算.定价上下文?.渠道层级 || "",
+            region: 试算.定价上下文?.区域 || 读取文本(输入, ["region", "区域"], ""),
+          });
+        }
+        试算.价格调整 = 应用报价价格调整(
+          试算.items,
+          调价参考,
+          null,
+          调价操作人,
+          试算.定价上下文?.区域 || "",
+        ).信息;
+      }
+      if (调价请求) {
+        const 报价区域 = 试算.定价上下文?.区域 || 读取文本(输入, ["region", "区域"], "");
+        校验报价调价权限(调价操作人, 报价区域);
+        const 调价结果 = 应用报价价格调整(试算.items, 调价参考, 调价请求, 调价操作人, 报价区域, {
+          要求原因: true,
+        });
+        试算.total = 调价结果.总额;
+        试算.价格调整 = 调价结果.信息;
       }
       if (报价类型 === "channel_distribution") 校验报价金额一致(试算.total, 试算.items);
       const 价格快照 = 构建报价价格快照(试算, 报价类型 === "standard");
       const 提报账号 = 读取提报账号(当前用户上下文?.username, 用户?.username, 商机?.owner_username);
       const 报价编号 = await 生成业务编号(client, "quote", 提报账号);
+      const 折扣金额 = 试算.价格调整?.已调整 ? 试算.价格调整.优惠金额 : 0;
       const result = await client.query<{ id: string }>(
         `
         INSERT INTO crm.quotes (
@@ -4724,7 +6763,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           total_amount, discount_amount, business_type_code, quote_type_code, created_at, updated_at,
           extra_json
         )
-        VALUES ($1, $2, $3, $4, $5, $6::uuid, 'draft', $7, 0, $8, $9, now(), now(), $10::jsonb)
+        VALUES ($1, $2, $3, $4, $5, $6::uuid, 'draft', $7, $8, $9, $10, now(), now(), $11::jsonb)
         RETURNING id
         `,
         [
@@ -4735,6 +6774,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           商机?.owner_user_id || null,
           报价区域编号,
           报价类型 === "standard" ? 0 : 试算.total,
+          报价类型 === "standard" ? 0 : 折扣金额,
           业务类型,
           报价类型,
           JSON.stringify({
@@ -4755,6 +6795,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
             pricingVersion: String(价格快照.pricingVersion || ""),
             pricingCapturedAt: String(价格快照.capturedAt || ""),
             pricingRuleFingerprint: String(价格快照.ruleFingerprint || ""),
+            priceAdjustment: 试算.价格调整 ?? null,
             submittedByUsername: 提报账号,
             createdByName: 用户?.displayName || "阶段9测试账号",
           }),
@@ -4766,9 +6807,9 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           `
           INSERT INTO crm.quote_items (
             quote_id, product_ref_type, product_ref_id, item_name, quantity, unit_price, line_amount,
-            item_type_code, extra_json
+            discount_rate, item_type_code, extra_json
           )
-          VALUES ($1, $2, $3::uuid, $4, $5, $6, $7, $8, $9::jsonb)
+          VALUES ($1, $2, $3::uuid, $4, $5, $6, $7, $8, $9, $10::jsonb)
           `,
           [
             id,
@@ -4778,6 +6819,10 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
             item.数量,
             item.单价,
             item.小计,
+            Number(
+              (item.extraJson?.priceAdjustment as Record<string, unknown> | undefined)
+                ?.discountRate,
+            ) || 1,
             item.itemTypeCode || "unknown",
             JSON.stringify(item.extraJson || {}),
           ],
@@ -4806,10 +6851,42 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           itemCount: 试算.items.length,
           businessTypeCode: 业务类型,
           linkedProductOrderIds: 关联产品订单.map((项) => 项.id),
+          ...(试算.价格调整?.已调整
+            ? {
+                priceAdjustment: {
+                  mode: 试算.价格调整.模式,
+                  rate: 试算.价格调整.调整系数,
+                  ruleAmount: 试算.价格调整.规则金额,
+                  finalAmount: 试算.价格调整.调整后金额,
+                  reason: 试算.价格调整.原因,
+                },
+              }
+            : {}),
         },
       });
+      if (试算.价格调整?.已调整) {
+        await 写入审计日志(client, {
+          用户,
+          模块: "quotes",
+          动作: "quote.price.adjust",
+          对象类型: "quote",
+          对象编号: id,
+          对象名称: 报价编号,
+          结果: "success",
+          说明: `调整报价「${报价编号}」折扣：规则价 ¥ ${试算.价格调整.规则金额.toFixed(2)}，调整后 ¥ ${试算.价格调整.调整后金额.toFixed(2)}，系数 ${试算.价格调整.调整系数}%，原因：${试算.价格调整.原因}。`,
+          变更前: { amount: 试算.价格调整.规则金额, rate: 100 },
+          变更后: {
+            amount: 试算.价格调整.调整后金额,
+            rate: 试算.价格调整.调整系数,
+            mode: 试算.价格调整.模式,
+            reason: 试算.价格调整.原因,
+            region: 试算.定价上下文?.区域 || "",
+            operatorRole: 调价操作人?.roleCode || "",
+          },
+        });
+      }
       await client.query("COMMIT");
-      return this.查询详情("quotes", id);
+      return this.查询详情("quotes", id, 用户);
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
@@ -4860,11 +6937,286 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
     }));
   }
 
+  public async 查询商机归属候选(
+    查询: 商机归属候选查询,
+    用户: 当前业务用户 | null,
+  ): Promise<商机归属候选> {
+    const 上下文 = await this.解析当前用户上下文(用户);
+    if (!上下文) {
+      throw new 应用错误("V3_AUTH_REQUIRED", "请先登录后再读取商机归属候选。", 401);
+    }
+
+    const 请求区域编号 = String(查询.regionId || "").trim();
+    const 上下文区域编号 = await 规整启用区域编号(this.pool, 上下文.regionId);
+    const 是渠道用户 =
+      ["partner_admin", "staff"].includes(上下文.roleCode) || 上下文.dataScopeCode === "partner";
+    const 管理员全区域 = ["superadmin", "admin"].includes(上下文.roleCode);
+    let 区域编号 = "";
+    let 区域名称 = "";
+    let 报备渠道编号 = "";
+    let 候选渠道编号 = "";
+    if (查询.registrationId) {
+      const 报备结果 = await this.pool.query<{
+        region_id: string | null;
+        region_name: string | null;
+        partner_id: string | null;
+      }>(
+        `
+        SELECT COALESCE(r.region_id, p.region_id)::text AS region_id,
+          COALESCE(reg.region_name, p.extra_json->>'region', '') AS region_name,
+          r.partner_id::text AS partner_id
+        FROM crm.registrations r
+        JOIN crm.customers c ON c.id = r.customer_id
+        LEFT JOIN channel.partners p ON p.id = r.partner_id
+        LEFT JOIN org.regions reg ON reg.id = COALESCE(r.region_id, p.region_id)
+        WHERE (r.id::text = $1 OR r.v2_source_id = $1 OR r.registration_no = $1)
+          AND r.deleted_at IS NULL
+          AND c.deleted_at IS NULL
+        LIMIT 1
+        `,
+        [查询.registrationId],
+      );
+      区域编号 = 报备结果.rows[0]?.region_id || "";
+      区域名称 = 报备结果.rows[0]?.region_name || "";
+      报备渠道编号 = 报备结果.rows[0]?.partner_id || "";
+      候选渠道编号 = 报备渠道编号;
+    }
+    // 渠道账号即使没有个人区域字段，也必须以其所属渠道商的正式区域为准；
+    // 不能信任前端传入的 regionId，否则可以读到其他区域的区管姓名。
+    const 渠道候选编号 = 查询.partnerId || (是渠道用户 ? 上下文.partnerIds[0] || "" : "");
+    if (!区域编号 && 渠道候选编号) {
+      const 渠道结果 = await this.pool.query<{
+        partner_uuid: string;
+        region_id: string | null;
+        region_name: string | null;
+      }>(
+        `
+        SELECT p.id::text AS partner_uuid, p.region_id::text AS region_id,
+          COALESCE(reg.region_name, p.extra_json->>'region', '') AS region_name
+        FROM channel.partners p
+        LEFT JOIN org.regions reg ON reg.id = p.region_id
+        WHERE p.status_code = 'active'
+          AND (p.id::text = $1 OR p.v2_source_id = $1 OR p.partner_code = $1)
+        LIMIT 1
+        `,
+        [渠道候选编号],
+      );
+      区域编号 = 渠道结果.rows[0]?.region_id || "";
+      区域名称 = 渠道结果.rows[0]?.region_name || "";
+      候选渠道编号 = 渠道结果.rows[0]?.partner_uuid || "";
+    }
+    if (
+      是渠道用户 &&
+      候选渠道编号 &&
+      上下文.partnerIds.length &&
+      !上下文.partnerIds.includes(候选渠道编号)
+    ) {
+      throw new 应用错误(
+        "V3_OPPORTUNITY_PARTNER_SCOPE_FORBIDDEN",
+        "只能读取本渠道的商机归属候选。",
+        403,
+      );
+    }
+    // 超级管理员和平台管理员默认拥有全区域视角，不能被账号自身区域静默收窄。
+    if (!区域编号 && 上下文区域编号 && !管理员全区域) {
+      区域编号 = 上下文区域编号;
+      区域名称 = 上下文.regionName || "";
+    }
+    // 只有内部管理员可以使用显式区域查询；渠道账号只能使用由所属渠道商推导出的区域。
+    if (!区域编号 && !是渠道用户 && 请求区域编号) {
+      区域编号 = 请求区域编号;
+    }
+    const 规范请求区域编号 = (await 规整启用区域编号(this.pool, 请求区域编号)) || "";
+    if (是渠道用户 && 规范请求区域编号 && 区域编号 && 规范请求区域编号 !== 区域编号) {
+      throw new 应用错误(
+        "V3_OPPORTUNITY_REGION_SCOPE_FORBIDDEN",
+        "只能读取本区域渠道所属区域的商机归属候选。",
+        403,
+      );
+    }
+    // 历史报备、渠道可能仍指向停用的同名重复区域，查询候选前统一回退到唯一启用区域。
+    if (区域编号) {
+      区域编号 = (await 规整启用区域编号(this.pool, 区域编号)) || "";
+    }
+    if (!区域编号 && !管理员全区域) {
+      return {
+        regionId: "",
+        regionName: 区域名称,
+        regionManagers: [],
+        primaryPartners: [],
+        secondaryPartners: [],
+      };
+    }
+
+    if (!["superadmin", "admin"].includes(上下文.roleCode)) {
+      if (上下文区域编号 && 上下文区域编号 !== 区域编号) {
+        throw new 应用错误(
+          "V3_OPPORTUNITY_REGION_SCOPE_FORBIDDEN",
+          "只能读取本区域的商机归属候选。",
+          403,
+        );
+      }
+    }
+
+    if (!区域名称 && 区域编号) {
+      const 区域结果 = await this.pool.query<{ region_name: string | null }>(
+        "SELECT region_name FROM org.regions WHERE id = $1::uuid LIMIT 1",
+        [区域编号],
+      );
+      区域名称 = 区域结果.rows[0]?.region_name || "";
+    }
+
+    const 区管结果 = await this.pool.query<{
+      user_id: string;
+      username: string;
+      display_name: string | null;
+      region_id: string | null;
+      region_name: string | null;
+    }>(
+      `
+      SELECT user_id, username, display_name, region_id, region_name
+      FROM (
+        SELECT DISTINCT ON (u.id)
+          u.id::text AS user_id,
+          u.username::text AS username,
+          u.display_name,
+          u.region_id::text AS region_id,
+          reg.region_name,
+          COALESCE(NULLIF(u.display_name, ''), u.username::text) AS display_order
+        FROM iam.users u
+        JOIN iam.user_roles ur ON ur.user_id = u.id
+        JOIN iam.roles r ON r.id = ur.role_id AND r.status_code = 'active'
+        LEFT JOIN org.regions reg ON reg.id = u.region_id
+        WHERE u.status_code = 'active'
+          AND r.role_code = 'region_manager'
+          AND ($1::uuid IS NULL OR u.region_id = $1::uuid)
+          AND NOT EXISTS (
+            SELECT 1
+            FROM iam.user_roles super_role
+            JOIN iam.roles superadmin_role ON superadmin_role.id = super_role.role_id
+            WHERE super_role.user_id = u.id
+              AND superadmin_role.status_code = 'active'
+              AND superadmin_role.role_code = 'superadmin'
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM channel.partner_members member
+            WHERE member.user_id = u.id
+              AND member.status_code = 'active'
+              AND member.ended_at IS NULL
+          )
+        ORDER BY u.id, display_order, u.username::text
+      ) candidates
+      ORDER BY display_order, username
+      `,
+      [区域编号 || null],
+    );
+
+    const 区管销售 = 区管结果.rows.map((行) => ({
+      userId: 行.user_id,
+      username: 行.username,
+      displayName: 行.display_name || 行.username,
+      regionId: 行.region_id || "",
+      regionName: 行.region_name || 区域名称,
+    }));
+    if (是渠道用户) {
+      return {
+        regionId: 区域编号,
+        regionName: 区域名称,
+        regionManagers: 区管销售,
+        primaryPartners: [],
+        secondaryPartners: [],
+      };
+    }
+
+    const 渠道结果 = await this.pool.query<{
+      partner_uuid: string;
+      partner_id: string;
+      partner_name: string;
+      partner_level_code: string;
+      region_id: string | null;
+      region_name: string | null;
+      parent_partner_uuid: string | null;
+      parent_partner_id: string | null;
+      parent_partner_name: string | null;
+    }>(
+      `
+      SELECT p.id::text AS partner_uuid,
+        COALESCE(p.v2_source_id, p.partner_code, p.id::text) AS partner_id,
+        p.partner_name,
+        p.partner_level_code,
+        p.region_id::text AS region_id,
+        COALESCE(reg.region_name, p.extra_json->>'region', '') AS region_name,
+        parent_rel.parent_partner_uuid,
+        parent_rel.parent_partner_id,
+        parent_rel.parent_partner_name
+      FROM channel.partners p
+      LEFT JOIN org.regions reg ON reg.id = p.region_id
+      LEFT JOIN LATERAL (
+        SELECT parent.id::text AS parent_partner_uuid,
+          COALESCE(parent.v2_source_id, parent.partner_code, parent.id::text) AS parent_partner_id,
+          parent.partner_name AS parent_partner_name
+        FROM channel.partner_relations rel
+        JOIN channel.partners parent ON parent.id = rel.parent_partner_id
+        WHERE rel.child_partner_id = p.id
+          AND rel.relation_code = 'primary_secondary'
+          AND rel.ended_at IS NULL
+          AND parent.status_code = 'active'
+        ORDER BY rel.started_at DESC, parent.id
+        LIMIT 1
+      ) parent_rel ON true
+      WHERE p.status_code = 'active'
+        AND ($1::uuid IS NULL OR p.region_id = $1::uuid)
+        AND (
+          p.partner_level_code IN ('primary', 'secondary')
+          OR ($2::boolean AND COALESCE(NULLIF(p.partner_level_code, ''), 'none') = 'none')
+        )
+      ORDER BY p.partner_level_code, p.partner_name, p.id
+      `,
+      [区域编号 || null, Boolean(查询.includeUnclassifiedPartners)],
+    );
+    const 渠道候选 = 渠道结果.rows.map((行) => ({
+      partnerUuid: 行.partner_uuid,
+      partnerId: 行.partner_id,
+      partnerName: 行.partner_name,
+      partnerLevelCode: 行.partner_level_code,
+      regionId: 行.region_id || "",
+      regionName: 行.region_name || 区域名称,
+      parentPartnerUuid: 行.parent_partner_uuid || "",
+      parentPartnerId: 行.parent_partner_id || "",
+      parentPartnerName: 行.parent_partner_name || "",
+    }));
+    const 指定一级 = String(查询.primaryPartnerId || "").trim();
+    return {
+      regionId: 区域编号,
+      regionName: 区域名称,
+      regionManagers: 区管销售,
+      primaryPartners: 渠道候选.filter((项) => 项.partnerLevelCode === "primary"),
+      secondaryPartners: 渠道候选.filter(
+        (项) =>
+          Boolean(项.partnerLevelCode === "secondary" && 项.parentPartnerUuid) &&
+          (!指定一级 || 项.parentPartnerUuid === 指定一级 || 项.parentPartnerId === 指定一级),
+      ),
+      unclassifiedPartners: 渠道候选.filter(
+        (项) => !["primary", "secondary"].includes(项.partnerLevelCode),
+      ),
+    };
+  }
+
   public async 更新报价(
     id: string,
     输入: Record<string, unknown>,
     用户: 当前业务用户 | null,
   ): Promise<阶段9记录> {
+    const 当前用户上下文 = await this.解析当前用户上下文(用户);
+    const 调价操作人: 报价调价操作人 | null = 当前用户上下文
+      ? {
+          username: 当前用户上下文.username,
+          displayName: 当前用户上下文.displayName,
+          roleCode: 当前用户上下文.roleCode,
+          regionName: 当前用户上下文.regionName,
+        }
+      : null;
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -4891,6 +7243,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       }
       const 报价结果 = await client.query<{
         id: string;
+        quote_no: string | null;
         partner_id: string | null;
         partner_level_code: string | null;
         region_name: string | null;
@@ -4902,6 +7255,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         extra_json: Record<string, unknown> | null;
       }>(
         `SELECT q.id::text AS id,
+                q.quote_no,
                 q.partner_id::text AS partner_id,
                 q.status_code,
                 q.total_amount,
@@ -4944,6 +7298,14 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       }
       const 报价编号 = 报价.id;
       const 报价类型 = 解析报价类型(报价.quote_type_code);
+      const 调价请求 = 解析报价价格调整(输入);
+      if (报价类型 === "standard" && 调价请求) {
+        throw new 应用错误(
+          "V3_QUOTE_PRICE_ADJUST_STANDARD_FORBIDDEN",
+          "标准产品报价不参与折扣调整，订单价格由区管在审批环节补充。",
+          400,
+        );
+      }
       if (
         Object.prototype.hasOwnProperty.call(输入, "quoteTypeCode") ||
         Object.prototype.hasOwnProperty.call(输入, "报价类型")
@@ -5037,7 +7399,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         await client.query("COMMIT");
         return this.查询详情("quotes", id);
       }
-      const 试算 = await this.试算报价(输入);
+      const 试算 = await this.试算报价(输入, 用户, { 应用价格调整: false });
       const 标准原价 = 计算报价标准原价(试算.items, 试算.total);
       if (业务类型 === "maintenance") {
         校验维保报价明细(试算.items);
@@ -5052,23 +7414,87 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           400,
         );
       }
+      let 调价参考: 报价调价参考项[] = [];
       if (报价类型 === "channel_distribution" && 报价.partner_id && 试算.items.length) {
-        试算.total = await 应用渠道定价到报价明细(client, 试算.items, {
+        const 渠道定价结果 = await 应用渠道定价到报价明细(client, 试算.items, {
           partnerLevel: 报价.partner_level_code || "",
           region: 读取文本(输入, ["region", "区域"], "") || 报价.region_name || "",
         });
+        试算.total = 渠道定价结果.总额;
+        调价参考 = 渠道定价结果.参考;
+      } else if (报价类型 === "channel_distribution" && 调价请求 && 试算.items.length) {
+        调价参考 = await 计算报价调价参考(client, 试算.items, {
+          partnerLevel: 试算.定价上下文?.渠道层级 || 报价.partner_level_code || "",
+          region: 读取文本(输入, ["region", "区域"], "") || 报价.region_name || "",
+        });
+      }
+      if (
+        报价类型 === "channel_distribution" &&
+        调价操作人 &&
+        !是否渠道业务角色(当前用户上下文) &&
+        !调价请求 &&
+        试算.items.length
+      ) {
+        if (!调价参考.length) {
+          调价参考 = await 计算报价调价参考(client, 试算.items, {
+            partnerLevel: 试算.定价上下文?.渠道层级 || 报价.partner_level_code || "",
+            region: 读取文本(输入, ["region", "区域"], "") || 报价.region_name || "",
+          });
+        }
+        试算.价格调整 = 应用报价价格调整(
+          试算.items,
+          调价参考,
+          null,
+          调价操作人,
+          报价.region_name || 试算.定价上下文?.区域 || "",
+        ).信息;
+      }
+      const 已有调价 = (报价.extra_json?.priceAdjustment || {}) as Record<string, unknown>;
+      const 原已调整 = 已有调价.已调整 === true;
+      const 历史保留金额 = Number(报价.total_amount) || 0;
+      const 渠道保留原调价 =
+        !调价请求 && 原已调整 && 是否渠道业务角色(当前用户上下文) && 调价参考.length > 0
+          ? 读取已存报价调价请求(已有调价)
+          : null;
+      if (渠道保留原调价) {
+        const 保留结果 = 应用报价价格调整(
+          试算.items,
+          调价参考,
+          渠道保留原调价,
+          null,
+          报价.region_name || 试算.定价上下文?.区域 || "",
+          { 跳过权限校验: true, 历史保留金额 },
+        );
+        试算.total = 保留结果.总额;
+        试算.价格调整 = {
+          ...保留结果.信息,
+          操作人: String(已有调价.操作人 || ""),
+          操作人角色: String(已有调价.操作人角色 || ""),
+        };
+      }
+      if (调价请求) {
+        const 报价区域 = 报价.region_name || 试算.定价上下文?.区域 || "";
+        校验报价调价权限(调价操作人, 报价区域);
+        const 调价结果 = 应用报价价格调整(试算.items, 调价参考, 调价请求, 调价操作人, 报价区域, {
+          要求原因: true,
+          历史保留金额,
+        });
+        试算.total = 调价结果.总额;
+        试算.价格调整 = 调价结果.信息;
       }
       if (报价类型 === "channel_distribution") 校验报价金额一致(试算.total, 试算.items);
       const 保存金额 = 报价类型 === "standard" ? 0 : 试算.total;
+      const 折扣金额 = 试算.价格调整?.已调整 ? 试算.价格调整.优惠金额 : 0;
       const 价格快照 = 构建报价价格快照(试算, 报价类型 === "standard");
       await client.query(
         `UPDATE crm.quotes
-         SET total_amount = $2, updated_at = now(), row_version = row_version + 1,
-             extra_json = extra_json || $3::jsonb
+         SET total_amount = $2, discount_amount = $3, updated_at = now(), row_version = row_version + 1,
+             extra_json = extra_json || $4::jsonb
          WHERE id = $1::uuid`,
         [
           报价编号,
           保存金额,
+          报价类型 === "standard" ? 0 : 折扣金额,
           JSON.stringify({
             endpoints: 试算.endpoints,
             validDays: 读取数字(
@@ -5103,6 +7529,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
             pricingVersion: String(价格快照.pricingVersion || ""),
             pricingCapturedAt: String(价格快照.capturedAt || ""),
             pricingRuleFingerprint: String(价格快照.ruleFingerprint || ""),
+            priceAdjustment: 试算.价格调整 ?? null,
             updatedByName: 用户?.displayName || "阶段9测试账号",
           }),
         ],
@@ -5112,9 +7539,9 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         await client.query(
           `INSERT INTO crm.quote_items (
              quote_id, product_ref_type, product_ref_id, item_name, quantity, unit_price, line_amount,
-             sort_order, item_type_code, extra_json
+             sort_order, discount_rate, item_type_code, extra_json
            )
-           VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6, $7, $8, $9, $10::jsonb)`,
+           VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)`,
           [
             报价编号,
             项目.产品引用类型 || "manual",
@@ -5124,10 +7551,66 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
             项目.单价,
             项目.小计,
             索引,
+            Number(
+              (项目.extraJson?.priceAdjustment as Record<string, unknown> | undefined)
+                ?.discountRate,
+            ) || 1,
             项目.itemTypeCode || "unknown",
             JSON.stringify(项目.extraJson || {}),
           ],
         );
+      }
+      if (调价请求 && 试算.价格调整?.已调整) {
+        const 报价名称 = 报价.quote_no || 报价.id;
+        await 写入审计日志(client, {
+          用户,
+          模块: "quotes",
+          动作: "quote.price.adjust",
+          对象类型: "quote",
+          对象编号: 报价.id,
+          对象名称: 报价名称,
+          结果: "success",
+          说明: `调整报价「${报价名称}」折扣：规则价 ¥ ${试算.价格调整.规则金额.toFixed(2)}，调整后 ¥ ${试算.价格调整.调整后金额.toFixed(2)}，系数 ${试算.价格调整.调整系数}%，原因：${试算.价格调整.原因}。`,
+          变更前: {
+            amount: Number(已有调价.调整后金额 ?? 报价.total_amount ?? 0),
+            rate: Number(已有调价.调整系数 ?? 100),
+          },
+          变更后: {
+            amount: 试算.价格调整.调整后金额,
+            rate: 试算.价格调整.调整系数,
+            mode: 试算.价格调整.模式,
+            reason: 试算.价格调整.原因,
+            region: 报价.region_name || "",
+            operatorRole: 调价操作人?.roleCode || "",
+          },
+        });
+      } else if (原已调整 && !渠道保留原调价) {
+        const 报价名称 = 报价.quote_no || 报价.id;
+        const 恢复后金额 =
+          试算.价格调整?.规则金额 ?? Math.max(0, 试算.total - Number(试算.价格调整?.维保金额 || 0));
+        await 写入审计日志(client, {
+          用户,
+          模块: "quotes",
+          动作: "quote.price.restore",
+          对象类型: "quote",
+          对象编号: 报价.id,
+          对象名称: 报价名称,
+          结果: "success",
+          说明: `恢复报价「${报价名称}」为规则价：原调整后 ¥ ${Number(已有调价.调整后金额 || 0).toFixed(2)}，恢复后 ¥ ${恢复后金额.toFixed(2)}。`,
+          变更前: {
+            amount: Number(已有调价.调整后金额 || 0),
+            rate: Number(已有调价.调整系数 || 100),
+            mode: String(已有调价.模式 || ""),
+            reason: String(已有调价.原因 || ""),
+          },
+          变更后: {
+            amount: 恢复后金额,
+            rate: 100,
+            mode: "none",
+            region: 报价.region_name || "",
+            operatorRole: 调价操作人?.roleCode || "",
+          },
+        });
       }
       await client.query("COMMIT");
     } catch (error) {
@@ -5136,7 +7619,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
     } finally {
       client.release();
     }
-    return this.查询详情("quotes", id);
+    return this.查询详情("quotes", id, 用户);
   }
 
   public async 更新报价状态(
@@ -5263,7 +7746,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
     } finally {
       client.release();
     }
-    return this.查询详情("quotes", id);
+    return this.查询详情("quotes", id, 用户);
   }
 
   public async 创建订单(
@@ -5289,6 +7772,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         owner_user_id: string | null;
         owner_user_name: string | null;
         owner_username: string | null;
+        region_id: string | null;
         region_name: string | null;
         total_amount: string | number;
         item_total: string | number;
@@ -5298,6 +7782,10 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         parent_partner_id: string | null;
         parent_partner_external_id: string | null;
         parent_partner_name: string | null;
+        assigned_region_manager_user_id: string | null;
+        assigned_region_manager_name: string | null;
+        related_opportunity_id: string | null;
+        related_opportunity_approval_status: string | null;
       }>(
         `
         SELECT
@@ -5314,6 +7802,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           q.owner_user_id::text AS owner_user_id,
           u.display_name AS owner_user_name,
           u.username::text AS owner_username,
+          p.region_id::text AS region_id,
           COALESCE(q.extra_json->>'region', reg.region_name, p.extra_json->>'region', '') AS region_name,
           q.total_amount,
           q.business_type_code,
@@ -5326,12 +7815,19 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           q.extra_json,
           parent_rel.parent_partner_id,
           parent_rel.parent_partner_external_id,
-          parent_rel.parent_partner_name
+          parent_rel.parent_partner_name,
+          related_opportunity.assigned_region_manager_user_id::text AS assigned_region_manager_user_id,
+          assigned_region_manager.display_name AS assigned_region_manager_name,
+          related_opportunity.id::text AS related_opportunity_id,
+          related_opportunity.approval_status_code AS related_opportunity_approval_status
         FROM crm.quotes q
         LEFT JOIN crm.customers c ON c.id = q.customer_id
         LEFT JOIN channel.partners p ON p.id = q.partner_id
         LEFT JOIN org.regions reg ON reg.id = p.region_id
         LEFT JOIN iam.users u ON u.id = q.owner_user_id
+        LEFT JOIN crm.opportunities related_opportunity ON related_opportunity.id = q.opportunity_id
+        LEFT JOIN iam.users assigned_region_manager
+          ON assigned_region_manager.id = related_opportunity.assigned_region_manager_user_id
         LEFT JOIN LATERAL (
           SELECT
             parent.id::text AS parent_partner_id,
@@ -5346,7 +7842,9 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           ORDER BY rel.started_at DESC
           LIMIT 1
         ) parent_rel ON true
-        WHERE q.id::text = $1 OR q.v2_source_id = $1 OR q.quote_no = $1
+        WHERE (q.id::text = $1 OR q.v2_source_id = $1 OR q.quote_no = $1)
+          AND (c.id IS NULL OR c.deleted_at IS NULL)
+          AND (related_opportunity.id IS NULL OR related_opportunity.deleted_at IS NULL)
         LIMIT 1
         FOR UPDATE OF q
         `,
@@ -5355,12 +7853,19 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       const 报价 = quote.rows[0];
       if (!报价)
         throw new 应用错误("V3_STAGE9_QUOTE_NOT_FOUND", "报价单不存在，不能创建订单。", 404);
+      if (报价.related_opportunity_id && 报价.related_opportunity_approval_status !== "approved") {
+        throw new 应用错误(
+          "V3_OPPORTUNITY_APPROVAL_REQUIRED",
+          "关联商机尚未通过区管审批，不能创建订单。",
+          409,
+        );
+      }
       // 先锁定报价再查重。两个并发请求会按同一报价行串行化，后到请求能看到前一笔订单。
       const existing = await client.query<{ id: string; order_no: string | null }>(
         `
         SELECT o.id::text AS id, o.order_no
         FROM crm.orders o
-        WHERE o.quote_id = $1::uuid
+        WHERE o.quote_id = $1::uuid AND o.deleted_at IS NULL
         ORDER BY o.created_at DESC
         LIMIT 1
         `,
@@ -5423,6 +7928,27 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           ? await 校验维保产品订单关联(client, 报价.customer_id, 关联订单标识, "order")
           : [];
       const 报价类型 = 解析报价类型(报价.quote_type_code);
+      const 区管销售 = await 校验区管销售账号(
+        client,
+        报价.assigned_region_manager_user_id || "",
+        报价.region_id,
+      ).catch((error) => {
+        if (
+          error instanceof 应用错误 &&
+          [
+            "V3_OPPORTUNITY_REGION_MANAGER_REQUIRED",
+            "V3_OPPORTUNITY_REGION_MANAGER_REGION_REQUIRED",
+            "V3_OPPORTUNITY_REGION_MANAGER_INVALID",
+          ].includes(error.code)
+        ) {
+          throw new 应用错误(
+            "V3_ORDER_REGION_MANAGER_MISSING",
+            "商机未指定有效区管销售，请先在商机档案中补录区管销售后再转订单。",
+            409,
+          );
+        }
+        throw error;
+      });
       const 报价金额 = Number(报价.total_amount) || 0;
       const 报价明细金额 = Number(报价.item_total) || 0;
       if (报价类型 !== "standard" && Math.abs(报价金额 - 报价明细金额) > 0.01) {
@@ -5473,10 +7999,10 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           order_no, quote_id, customer_id, partner_id, owner_user_id, status_code,
           total_amount, business_type_code, quote_type_code, original_amount, shipment_amount,
           recipient_name, recipient_phone, delivery_address, pricing_status_code,
-          created_at, updated_at, extra_json
+          assigned_region_manager_user_id, created_at, updated_at, extra_json
         )
         VALUES ($1, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7, $8, $9, $10, $11,
-          $12, $13, $14, $15, now(), now(), $16::jsonb)
+          $12, $13, $14, $15, $16::uuid, now(), now(), $17::jsonb)
         RETURNING id
         `,
         [
@@ -5495,6 +8021,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           收货信息.联系电话 || null,
           收货信息.详细地址 || null,
           定价状态,
+          区管销售.userId,
           JSON.stringify({
             ...输入,
             id: 订单编号,
@@ -5544,6 +8071,8 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
             submittedPartnerId: 报价.partner_id || "",
             submittedPartnerLevel: 报价.partner_level_code || "",
             submittedByRegion: 报价.region_name || "",
+            assignedRegionManagerUserId: 区管销售.userId,
+            assignedRegionManagerName: 区管销售.displayName,
             createdByName: 操作人,
             createdAt: now,
             updatedAt: now,
@@ -5621,6 +8150,8 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           shipmentAmount: 出货金额,
           attachmentCount: 合同附件.length,
           recipientName: 收货信息.收货人,
+          assignedRegionManagerUserId: 区管销售.userId,
+          assignedRegionManagerName: 区管销售.displayName,
           linkedProductOrderIds: 关联产品订单.map((项) => 项.id),
         },
       });
@@ -6161,6 +8692,8 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         creator_user_id: string | null;
         partner_id: string | null;
         customer_name: string | null;
+        assigned_region_manager_user_id: string | null;
+        assigned_region_manager_name: string | null;
       }>(
         `
         SELECT
@@ -6179,6 +8712,8 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           COALESCE(NULLIF(o.extra_json->>'submittedByUserId', ''), o.owner_user_id::text) AS creator_user_id,
           o.partner_id::text AS partner_id,
           c.customer_name,
+          o.assigned_region_manager_user_id::text AS assigned_region_manager_user_id,
+          assigned_manager.display_name AS assigned_region_manager_name,
           o.v2_source_id,
           COALESCE(
             NULLIF(migration.v2_data(v2_raw.redacted_json)->>'status', ''),
@@ -6193,6 +8728,8 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
             ) AS is_legacy_v2_initial
         FROM crm.orders o
         LEFT JOIN crm.customers c ON c.id = o.customer_id
+        LEFT JOIN iam.users assigned_manager
+          ON assigned_manager.id = o.assigned_region_manager_user_id
         LEFT JOIN LATERAL (
           SELECT r.redacted_json
           FROM migration.v2_raw_records r
@@ -6574,6 +9111,18 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
               : "订单状态流转"),
         用户,
       });
+      await 同步订单关联商机阶段(client, {
+        订单编号: 订单.id,
+        订单新状态: 状态,
+        用户,
+        原因:
+          原因 ||
+          (按V2历史流程
+            ? "V2历史订单按原流程流转"
+            : 是否调价
+              ? "区管调价后提交超管确认"
+              : "订单状态流转"),
+      });
       if (按V2历史流程) {
         await 关闭V2历史订单审批待办(client, 订单.id, 用户);
       } else {
@@ -6608,11 +9157,18 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           操作人: 操作人,
         });
       }
-      await 写入订单发件箱事件(client, 订单.id, "crm.order.status.changed", {
-        fromStatus: 订单.status_code,
-        toStatus: 状态,
-        priceAdjusted: 是否调价,
-      });
+      await 写入订单发件箱事件(
+        client,
+        订单.id,
+        "crm.order.status.changed",
+        {
+          fromStatus: 订单.status_code,
+          toStatus: 状态,
+          priceAdjusted: 是否调价,
+        },
+        用户,
+        原因,
+      );
       const 订单编号文本 = 正式编号结果?.订单编号 || 订单.order_no || 订单.id;
       await 写入审计日志(client, {
         用户,
@@ -6623,12 +9179,22 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         对象名称: 订单编号文本,
         结果: "success",
         说明: `订单「${订单编号文本}」状态由「${状态中文[订单.status_code] || 订单.status_code}」变更为「${状态中文[状态] || 状态}」${是否调价 ? "（区管调价）" : ""}${原因 ? `，原因：${原因}` : ""}。`,
-        变更前: { status: 订单.status_code, totalAmount: 旧金额 },
+        变更前: {
+          status: 订单.status_code,
+          totalAmount: 旧金额,
+          assignedRegionManagerUserId: 订单.assigned_region_manager_user_id || "",
+        },
         变更后: {
           status: 状态,
           totalAmount: 调价金额 ?? 旧金额,
           priceAdjusted: 是否调价,
           priceAdjustments: 调价记录,
+          assignedRegionManagerUserId: 订单.assigned_region_manager_user_id || "",
+          assignedRegionManagerName: 订单.assigned_region_manager_name || "",
+          formalNumberRegionManagerUserId: 正式编号结果?.区管用户编号 || "",
+          formalNumberRegionManagerName: 正式编号结果?.区管账号 || "",
+          fallbackBySuperadmin:
+            当前用户上下文?.roleCode === "superadmin" && 订单.status_code === "primary_confirmed",
         },
       });
       await client.query("COMMIT");
@@ -6837,11 +9403,18 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         step: 步骤,
         resubmitted: true,
       });
-      await 写入订单发件箱事件(client, 订单.id, "crm.order.status.changed", {
-        fromStatus: 订单.status_code,
-        toStatus: 新状态,
-        resubmitted: true,
-      });
+      await 写入订单发件箱事件(
+        client,
+        订单.id,
+        "crm.order.status.changed",
+        {
+          fromStatus: 订单.status_code,
+          toStatus: 新状态,
+          resubmitted: true,
+        },
+        用户,
+        原因,
+      );
       await 写入审计日志(client, {
         用户,
         模块: "orders",
@@ -7096,6 +9669,42 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
     }
   }
 
+  public async 删除开放接口客户端(id: string, 用户: 当前业务用户 | null): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const 当前 = await client.query<{ id: string; app_key: string; name: string }>(
+        `
+        SELECT id::text AS id, client_code AS app_key, client_name AS name
+        FROM integration.open_api_clients
+        WHERE id::text = $1 OR client_code = $1 OR v2_source_id = $1
+        LIMIT 1
+        `,
+        [id],
+      );
+      const row = 当前.rows[0];
+      if (!row) throw new 应用错误("V3_OPEN_API_CLIENT_NOT_FOUND", "OpenAPI Client不存在。", 404);
+      await 写入审计日志(client, {
+        用户,
+        模块: "openapi",
+        动作: "delete_client",
+        对象类型: "open_api_client",
+        对象编号: row.id,
+        对象名称: row.name,
+        结果: "success",
+        说明: "删除 OpenAPI Client",
+        变更前: { name: row.name, appKey: row.app_key },
+      });
+      await client.query("DELETE FROM integration.open_api_clients WHERE id = $1::uuid", [row.id]);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   public async 查询开放接口日志(limit: number): Promise<开放接口日志[]> {
     const safeLimit = Math.min(Math.max(limit, 1), 200);
     const result = await this.pool.query<{
@@ -7212,7 +9821,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       const ttl = 2 * 60 * 60;
       const allowedResources = (
         row.resources.length ? row.resources : 解析JSON数组(row.extra_json?.allowedResources)
-      ).filter((resource) => resource && resource !== "*");
+      ).filter(Boolean);
       const accessToken = 签发开放接口访问令牌({
         clientId: row.client_id,
         clientName: row.client_name,
@@ -7890,12 +10499,12 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
     };
   }
 
-  private 模块查询SQL(模块: 阶段9模块, where: string): string {
+  private 模块查询SQL(模块: 阶段9模块, where: string, 返回商机联动 = false): string {
     switch (模块) {
       case "registrations":
         return 报备查询SQL(where);
       case "opportunities":
-        return 商机查询SQL(where);
+        return 商机查询SQL(where, 返回商机联动);
       case "quotes":
         return 报价查询SQL(where);
       case "orders":
@@ -7957,6 +10566,21 @@ interface SQL阶段9记录 {
   创建时间: string | Date | null;
   更新时间: string | Date | null;
   原始数据: Record<string, unknown> | null;
+  历史来源编号?: string | null;
+  开放商机扩展?: SQL开放商机扩展 | null;
+}
+
+interface SQL开放商机扩展 {
+  customerId?: string | null;
+  contact?: string | null;
+  contactPosition?: string | null;
+  contactPhone?: string | null;
+  contactEmail?: string | null;
+  registeredAddress?: string | null;
+  stageCode?: string | null;
+  stageName?: string | null;
+  followupCount?: string | number | null;
+  latestFollowupAt?: string | null;
 }
 
 interface SQL开放接口客户端 {
@@ -8118,7 +10742,9 @@ function 规范开放接口状态(value: string): string {
 
 function 读取开放接口资源(输入: Record<string, unknown>): string[] {
   const resources = 读取文本数组(输入, ["allowedResources", "resources"]);
-  if (!resources.length || resources.includes("*")) return [];
+  if (!resources.length) return [];
+  // “全部资源”必须以 * 权限落库，不能折叠为空数组；空数组在运行时表示无任何资源权限。
+  if (resources.includes("*")) return ["*"];
   return Array.from(new Set(resources));
 }
 
@@ -8396,13 +11022,95 @@ async function 应用渠道定价到报价明细(
   client: PoolClient,
   明细: 报价试算结果["items"],
   定价上下文: 订单重提定价上下文,
-): Promise<number> {
+): Promise<{ 总额: number; 参考: 报价调价参考项[] }> {
+  const 参考: 报价调价参考项[] = [];
   for (const 项目 of 明细) {
-    if (!项目.产品引用类型) continue;
-    项目.单价 = await 查询修订产品单价(client, 项目.产品引用类型, 项目.id, 项目.数量, 定价上下文);
-    项目.小计 = Math.round(项目.单价 * 项目.数量 * 100) / 100;
+    if (!项目.产品引用类型) {
+      参考.push({
+        standardUnitPrice: 项目.单价,
+        primaryUnitPrice: 项目.单价,
+        secondaryUnitPrice: 项目.单价,
+      });
+      continue;
+    }
+    const 产品配置 = await 读取产品定价配置(client, 项目.产品引用类型, 项目.id);
+    if (!产品配置) {
+      项目.单价 = await 查询修订产品单价(client, 项目.产品引用类型, 项目.id, 项目.数量, 定价上下文);
+      项目.小计 = Math.round(项目.单价 * 项目.数量 * 100) / 100;
+      参考.push({
+        standardUnitPrice: 项目.单价,
+        primaryUnitPrice: 项目.单价,
+        secondaryUnitPrice: 项目.单价,
+      });
+      continue;
+    }
+    const 定价明细 = 计算产品定价明细(产品配置, 项目.数量, 定价上下文);
+    const 一级定价 = 计算产品定价明细(产品配置, 项目.数量, {
+      region: 定价上下文.region ?? "",
+      partnerLevel: "primary",
+    });
+    const 二级定价 = 计算产品定价明细(产品配置, 项目.数量, {
+      region: 定价上下文.region ?? "",
+      partnerLevel: "secondary",
+    });
+    项目.定价明细 = 定价明细;
+    项目.extraJson = {
+      ...(项目.extraJson || {}),
+      pricingBreakdown: 定价明细,
+    };
+    项目.单价 = 定价明细.最终单价;
+    项目.publicUnitPrice = 定价明细.最终单价;
+    项目.小计 = Math.round(定价明细.最终单价 * 项目.数量 * 100) / 100;
+    参考.push({
+      standardUnitPrice: 定价明细.标准单价,
+      primaryUnitPrice: 一级定价.最终单价,
+      secondaryUnitPrice: 二级定价.最终单价,
+    });
   }
-  return 计算报价明细金额(明细);
+  return { 总额: 计算报价明细金额(明细), 参考 };
+}
+
+/** 只计算调价所需的四档参考，不改变现有明细金额；用于尚未重新套用渠道价的报价。 */
+async function 计算报价调价参考(
+  client: Pick<PoolClient, "query">,
+  明细: 报价试算结果["items"],
+  定价上下文: 订单重提定价上下文,
+): Promise<报价调价参考项[]> {
+  const 参考: 报价调价参考项[] = [];
+  for (const 项目 of 明细) {
+    if (!项目.产品引用类型) {
+      参考.push({
+        standardUnitPrice: 项目.单价,
+        primaryUnitPrice: 项目.单价,
+        secondaryUnitPrice: 项目.单价,
+      });
+      continue;
+    }
+    const 产品配置 = await 读取产品定价配置(client, 项目.产品引用类型, 项目.id);
+    if (!产品配置) {
+      参考.push({
+        standardUnitPrice: 项目.单价,
+        primaryUnitPrice: 项目.单价,
+        secondaryUnitPrice: 项目.单价,
+      });
+      continue;
+    }
+    const 标准定价 = 计算产品定价明细(产品配置, 项目.数量, 定价上下文);
+    const 一级定价 = 计算产品定价明细(产品配置, 项目.数量, {
+      region: 定价上下文.region ?? "",
+      partnerLevel: "primary",
+    });
+    const 二级定价 = 计算产品定价明细(产品配置, 项目.数量, {
+      region: 定价上下文.region ?? "",
+      partnerLevel: "secondary",
+    });
+    参考.push({
+      standardUnitPrice: 标准定价.标准单价,
+      primaryUnitPrice: 一级定价.最终单价,
+      secondaryUnitPrice: 二级定价.最终单价,
+    });
+  }
+  return 参考;
 }
 
 function 计算报价明细金额(明细: 报价试算结果["items"]): number {
@@ -8953,6 +11661,964 @@ function 工作量标签名称(tag: string): string {
   return 映射[tag] || tag;
 }
 
+interface 业务删除目标快照 {
+  id: string;
+  业务编号: string;
+  名称: string;
+  客户名称: string;
+  渠道编号: string;
+  渠道名称: string;
+  区域编号: string;
+  区域名称: string;
+  状态: string;
+  状态名称: string;
+  客户编号: string;
+  deletedAt: string;
+}
+
+function 解析业务删除目标类型(value: string): 业务删除目标类型 | null {
+  return value === "customer" || value === "opportunity" || value === "order" || value === "partner"
+    ? value
+    : null;
+}
+
+function 是业务删除超管(用户: 业务用户上下文): boolean {
+  return 用户.roleCode === "superadmin";
+}
+
+function 是业务删除区管(用户: 业务用户上下文): boolean {
+  return 用户.roleCode === "region_manager" || 用户.dataScopeCode === "region";
+}
+
+function 业务删除类型名称(类型: 业务删除目标类型): string {
+  return { customer: "客户", opportunity: "商机", order: "订单", partner: "渠道商" }[类型];
+}
+
+function 业务删除审计模块(类型: 业务删除目标类型): string {
+  return {
+    customer: "registration",
+    opportunity: "opportunity",
+    order: "order",
+    partner: "partner",
+  }[类型];
+}
+
+function 构建业务删除快照(目标: 业务删除目标快照): Record<string, unknown> {
+  return {
+    业务编号: 目标.业务编号,
+    名称: 目标.名称,
+    客户名称: 目标.客户名称,
+    渠道名称: 目标.渠道名称,
+    区域: 目标.区域名称,
+    状态: 目标.状态,
+    状态名称: 目标.状态名称,
+  };
+}
+
+async function 锁定业务删除目标(
+  client: PoolClient,
+  类型: 业务删除目标类型,
+  id: string,
+): Promise<业务删除目标快照 | null> {
+  if (类型 === "customer") {
+    const result = await client.query<{
+      id: string;
+      业务编号: string | null;
+      名称: string;
+      客户名称: string;
+      渠道编号: string | null;
+      渠道名称: string | null;
+      区域编号: string | null;
+      区域名称: string | null;
+      状态: string;
+      状态名称: string;
+      客户编号: string;
+      删除时间: Date | null;
+    }>(
+      `
+      SELECT
+        r.id::text AS "id",
+        COALESCE(r.registration_no, r.v2_source_id, r.id::text) AS "业务编号",
+        c.customer_name AS "名称",
+        c.customer_name AS "客户名称",
+        r.partner_id::text AS "渠道编号",
+        p.partner_name AS "渠道名称",
+        r.region_id::text AS "区域编号",
+        COALESCE(reg.region_name, r.extra_json->>'region', '') AS "区域名称",
+        r.status_code AS "状态",
+        CASE r.status_code
+          WHEN 'pending' THEN '待审核'
+          WHEN 'approved' THEN '已通过'
+          WHEN 'rejected' THEN '已驳回'
+          WHEN 'converted' THEN '已转商机'
+          WHEN 'cancelled' THEN '已取消'
+          ELSE '草稿'
+        END AS "状态名称",
+        c.id::text AS "客户编号",
+        COALESCE(r.deleted_at, c.deleted_at) AS "删除时间"
+      FROM crm.registrations r
+      JOIN crm.customers c ON c.id = r.customer_id
+      LEFT JOIN channel.partners p ON p.id = r.partner_id
+      LEFT JOIN org.regions reg ON reg.id = r.region_id
+      WHERE r.id::text = $1 OR r.registration_no = $1 OR r.v2_source_id = $1
+      LIMIT 1
+      FOR UPDATE OF r, c
+      `,
+      [id],
+    );
+    return 转换业务删除目标(result.rows[0]);
+  }
+  if (类型 === "opportunity") {
+    const result = await client.query<{
+      id: string;
+      业务编号: string | null;
+      名称: string;
+      客户名称: string;
+      渠道编号: string | null;
+      渠道名称: string | null;
+      区域编号: string | null;
+      区域名称: string | null;
+      状态: string;
+      状态名称: string;
+      客户编号: string;
+      删除时间: Date | null;
+    }>(
+      `
+      SELECT
+        o.id::text AS "id",
+        COALESCE(o.opportunity_no, o.v2_source_id, o.id::text) AS "业务编号",
+        COALESCE(o.extra_json->>'name', c.customer_name || '商机') AS "名称",
+        c.customer_name AS "客户名称",
+        o.partner_id::text AS "渠道编号",
+        p.partner_name AS "渠道名称",
+        o.region_id::text AS "区域编号",
+        COALESCE(reg.region_name, o.extra_json->>'region', '') AS "区域名称",
+        o.status_code AS "状态",
+        CASE o.status_code
+          WHEN 'won' THEN '已赢单'
+          WHEN 'lost' THEN '已丢单'
+          WHEN 'cancelled' THEN '已取消'
+          ELSE COALESCE(o.raw_stage_name, o.stage_code, '推进中')
+        END AS "状态名称",
+        c.id::text AS "客户编号",
+        o.deleted_at AS "删除时间"
+      FROM crm.opportunities o
+      JOIN crm.customers c ON c.id = o.customer_id
+      LEFT JOIN channel.partners p ON p.id = o.partner_id
+      LEFT JOIN org.regions reg ON reg.id = o.region_id
+      WHERE o.id::text = $1 OR o.opportunity_no = $1 OR o.v2_source_id = $1
+      LIMIT 1
+      FOR UPDATE OF o
+      `,
+      [id],
+    );
+    return 转换业务删除目标(result.rows[0]);
+  }
+  if (类型 === "partner") {
+    const result = await client.query<{
+      id: string;
+      业务编号: string | null;
+      名称: string;
+      客户名称: string;
+      渠道编号: string | null;
+      渠道名称: string | null;
+      区域编号: string | null;
+      区域名称: string | null;
+      状态: string;
+      状态名称: string;
+      客户编号: string;
+      删除时间: Date | null;
+    }>(
+      `
+      SELECT
+        p.id::text AS "id",
+        COALESCE(p.partner_code, p.v2_source_id, p.id::text) AS "业务编号",
+        p.partner_name AS "名称",
+        ''::text AS "客户名称",
+        p.id::text AS "渠道编号",
+        p.partner_name AS "渠道名称",
+        p.region_id::text AS "区域编号",
+        COALESCE(reg.region_name, p.extra_json->>'region', '') AS "区域名称",
+        p.status_code AS "状态",
+        CASE p.status_code
+          WHEN 'pending' THEN '待审批'
+          WHEN 'active' THEN '启用'
+          WHEN 'rejected' THEN '已驳回'
+          WHEN 'disabled' THEN '停用'
+          ELSE '归档'
+        END AS "状态名称",
+        p.id::text AS "客户编号",
+        p.deleted_at AS "删除时间"
+      FROM channel.partners p
+      LEFT JOIN org.regions reg ON reg.id = p.region_id
+      WHERE p.id::text = $1 OR p.partner_code = $1 OR p.v2_source_id = $1 OR p.extra_json->>'id' = $1
+      LIMIT 1
+      FOR UPDATE OF p
+      `,
+      [id],
+    );
+    return 转换业务删除目标(result.rows[0]);
+  }
+  const result = await client.query<{
+    id: string;
+    业务编号: string | null;
+    名称: string;
+    客户名称: string;
+    渠道编号: string | null;
+    渠道名称: string | null;
+    区域编号: string | null;
+    区域名称: string | null;
+    状态: string;
+    状态名称: string;
+    客户编号: string;
+    删除时间: Date | null;
+  }>(
+    `
+    SELECT
+      o.id::text AS "id",
+      COALESCE(o.order_no, o.v2_source_id, o.id::text) AS "业务编号",
+      COALESCE(c.customer_name, o.extra_json->>'customer', o.order_no, o.id::text) AS "名称",
+      c.customer_name AS "客户名称",
+      o.partner_id::text AS "渠道编号",
+      p.partner_name AS "渠道名称",
+      COALESCE(p.region_id::text, o.extra_json->>'regionId', '') AS "区域编号",
+      COALESCE(reg.region_name, p.extra_json->>'region', o.extra_json->>'region', '') AS "区域名称",
+      o.status_code AS "状态",
+      CASE o.status_code
+        WHEN 'draft' THEN '草稿'
+        WHEN 'pending_primary_confirm' THEN '待一级确认'
+        WHEN 'primary_confirmed' THEN '一级已确认'
+        WHEN 'primary_rejected' THEN '一级已驳回'
+        WHEN 'pending_superadmin_confirm' THEN '待超管确认'
+        WHEN 'returned_to_region' THEN '已退回区管修改'
+        WHEN 'returned_to_primary' THEN '已退回一级渠道商修改'
+        WHEN 'returned_to_secondary' THEN '已退回二级渠道商修改'
+        WHEN 'confirmed' THEN '已确认'
+        WHEN 'processing' THEN '处理中'
+        WHEN 'shipped' THEN '已发货'
+        WHEN 'completed' THEN '已完成'
+        WHEN 'rejected' THEN '已驳回'
+        WHEN 'cancelled' THEN '已取消'
+        WHEN 'replaced' THEN '已替换'
+        ELSE o.status_code
+      END AS "状态名称",
+      c.id::text AS "客户编号",
+      o.deleted_at AS "删除时间"
+    FROM crm.orders o
+    JOIN crm.customers c ON c.id = o.customer_id
+    LEFT JOIN channel.partners p ON p.id = o.partner_id
+    LEFT JOIN org.regions reg ON reg.id = p.region_id
+    WHERE o.id::text = $1 OR o.order_no = $1 OR o.pre_region_order_no = $1 OR o.v2_source_id = $1
+    LIMIT 1
+    FOR UPDATE OF o
+    `,
+    [id],
+  );
+  return 转换业务删除目标(result.rows[0]);
+}
+
+function 转换业务删除目标(
+  row:
+    | {
+        id: string;
+        业务编号: string | null;
+        名称: string;
+        客户名称: string;
+        渠道编号: string | null;
+        渠道名称: string | null;
+        区域编号: string | null;
+        区域名称: string | null;
+        状态: string;
+        状态名称: string;
+        客户编号: string;
+        删除时间: Date | null;
+      }
+    | undefined,
+): 业务删除目标快照 | null {
+  if (!row) return null;
+  return {
+    id: row.id,
+    业务编号: row.业务编号 || row.id,
+    名称: row.名称 || row.业务编号 || row.id,
+    客户名称: row.客户名称 || "",
+    渠道编号: row.渠道编号 || "",
+    渠道名称: row.渠道名称 || "",
+    区域编号: row.区域编号 || "",
+    区域名称: row.区域名称 || "",
+    状态: row.状态,
+    状态名称: row.状态名称 || row.状态,
+    客户编号: row.客户编号,
+    deletedAt: row.删除时间 ? row.删除时间.toISOString() : "",
+  };
+}
+
+async function 校验业务删除区域(用户: 业务用户上下文, 目标: 业务删除目标快照): Promise<void> {
+  const 全部范围 = 用户.scopeBindings.some((绑定) => 绑定.scopeType === "all");
+  const 区域范围 = new Set<string>();
+  if (用户.regionId) 区域范围.add(用户.regionId);
+  for (const 绑定 of 用户.scopeBindings) {
+    if (绑定.scopeType === "region" && 绑定.scopeRefId) 区域范围.add(绑定.scopeRefId);
+  }
+  if (全部范围 || (目标.区域编号 && 区域范围.has(目标.区域编号))) return;
+  if (用户.regionName && 目标.区域名称 && 目标.区域名称.includes(用户.regionName)) return;
+  throw new 应用错误(
+    "V3_DELETE_REGION_FORBIDDEN",
+    "区域管理员只能删除本区域的客户、商机、订单或渠道商。",
+    403,
+  );
+}
+
+async function 校验业务删除目标状态(类型: 业务删除目标类型, 目标: 业务删除目标快照): Promise<void> {
+  if (类型 === "partner") {
+    if (目标.状态 === "pending") {
+      throw new 应用错误(
+        "V3_PARTNER_DELETE_STATUS_FORBIDDEN",
+        "待审批的渠道商不能删除，请先在审核中心完成渠道商审核。",
+        409,
+      );
+    }
+    if (目标.状态 === "archived") {
+      throw new 应用错误("V3_PARTNER_DELETE_ALREADY_ARCHIVED", "渠道商已归档。", 409);
+    }
+    return;
+  }
+  if (类型 !== "order") return;
+  if (["draft", "rejected", "primary_rejected"].includes(目标.状态)) return;
+  throw new 应用错误(
+    "V3_ORDER_DELETE_STATUS_FORBIDDEN",
+    "只有草稿、已驳回或一级已驳回的未生效订单可以删除；审批中、已确认、执行中和已完成订单请使用取消订单或业务回退。",
+    409,
+  );
+}
+
+async function 校验业务删除依赖(
+  client: PoolClient,
+  类型: 业务删除目标类型,
+  目标: 业务删除目标快照,
+): Promise<void> {
+  if (类型 === "order") return;
+  const 条件: string[] = [];
+  if (类型 === "partner") {
+    const [下级关系, 客户报备, 商机, 报价, 订单] = await Promise.all([
+      client.query<{ count: string }>(
+        `
+        SELECT COUNT(*)::text AS count
+        FROM channel.partner_relations relation
+        JOIN channel.partners child ON child.id = relation.child_partner_id
+        WHERE relation.parent_partner_id = $1::uuid
+          AND relation.relation_code = 'primary_secondary'
+          AND relation.ended_at IS NULL
+          AND child.status_code <> 'archived'
+          AND child.deleted_at IS NULL
+        `,
+        [目标.id],
+      ),
+      client.query<{ count: string }>(
+        `
+        SELECT COUNT(*)::text AS count FROM crm.registrations
+        WHERE partner_id = $1::uuid AND deleted_at IS NULL
+          AND status_code IN ('pending', 'approved', 'converted')
+        `,
+        [目标.id],
+      ),
+      client.query<{ count: string }>(
+        `
+        SELECT COUNT(*)::text AS count FROM crm.opportunities
+        WHERE partner_id = $1::uuid AND deleted_at IS NULL
+          AND status_code NOT IN ('won', 'lost', 'cancelled')
+        `,
+        [目标.id],
+      ),
+      client.query<{ count: string }>(
+        `
+        SELECT COUNT(*)::text AS count FROM crm.quotes
+        WHERE partner_id = $1::uuid
+          AND status_code IN ('draft', 'submitted', 'approved')
+        `,
+        [目标.id],
+      ),
+      client.query<{ count: string }>(
+        `
+        SELECT COUNT(*)::text AS count FROM crm.orders
+        WHERE partner_id = $1::uuid AND deleted_at IS NULL
+          AND status_code NOT IN ('completed', 'cancelled', 'rejected', 'primary_rejected', 'replaced')
+        `,
+        [目标.id],
+      ),
+    ]);
+    const 下级数 = Number(下级关系.rows[0]?.count || 0);
+    const 报备数 = Number(客户报备.rows[0]?.count || 0);
+    const 商机数 = Number(商机.rows[0]?.count || 0);
+    const 报价数 = Number(报价.rows[0]?.count || 0);
+    const 订单数 = Number(订单.rows[0]?.count || 0);
+    if (下级数) 条件.push(`${下级数} 家未解除的二级渠道商`);
+    if (报备数) 条件.push(`${报备数} 条有效客户报备`);
+    if (商机数) 条件.push(`${商机数} 个进行中商机`);
+    if (报价数) 条件.push(`${报价数} 份未结束报价`);
+    if (订单数) 条件.push(`${订单数} 个未完成订单`);
+  } else if (类型 === "customer") {
+    const [商机, 报价, 订单] = await Promise.all([
+      client.query<{ count: string }>(
+        `
+        SELECT COUNT(*)::text AS count FROM crm.opportunities
+        WHERE customer_id = $1::uuid AND deleted_at IS NULL
+          AND status_code NOT IN ('won', 'lost', 'cancelled')
+        `,
+        [目标.客户编号],
+      ),
+      client.query<{ count: string }>(
+        `
+        SELECT COUNT(*)::text AS count FROM crm.quotes
+        WHERE customer_id = $1::uuid
+          AND status_code IN ('draft', 'submitted', 'approved')
+        `,
+        [目标.客户编号],
+      ),
+      client.query<{ count: string }>(
+        `
+        SELECT COUNT(*)::text AS count FROM crm.orders
+        WHERE customer_id = $1::uuid AND deleted_at IS NULL
+          AND status_code NOT IN ('completed', 'cancelled', 'rejected', 'primary_rejected', 'replaced')
+        `,
+        [目标.客户编号],
+      ),
+    ]);
+    const 商机数 = Number(商机.rows[0]?.count || 0);
+    const 报价数 = Number(报价.rows[0]?.count || 0);
+    const 订单数 = Number(订单.rows[0]?.count || 0);
+    if (商机数) 条件.push(`${商机数} 个进行中商机`);
+    if (报价数) 条件.push(`${报价数} 份未结束报价`);
+    if (订单数) 条件.push(`${订单数} 个未完成订单`);
+  } else {
+    const [报价, 订单] = await Promise.all([
+      client.query<{ count: string }>(
+        `
+        SELECT COUNT(*)::text AS count FROM crm.quotes
+        WHERE opportunity_id = $1::uuid
+          AND status_code IN ('draft', 'submitted', 'approved')
+        `,
+        [目标.id],
+      ),
+      client.query<{ count: string }>(
+        `
+        SELECT COUNT(*)::text AS count FROM crm.orders o
+        LEFT JOIN crm.quotes q ON q.id = o.quote_id
+        WHERE o.deleted_at IS NULL
+          AND (
+            q.opportunity_id = $1::uuid
+            OR (
+              COALESCE(o.extra_json->>'opportunityUuid', '') <> ''
+              AND pg_input_is_valid(o.extra_json->>'opportunityUuid', 'uuid')
+              AND (o.extra_json->>'opportunityUuid')::uuid = $1::uuid
+            )
+          )
+          AND o.status_code NOT IN ('completed', 'cancelled', 'rejected', 'primary_rejected', 'replaced')
+        `,
+        [目标.id],
+      ),
+    ]);
+    const 报价数 = Number(报价.rows[0]?.count || 0);
+    const 订单数 = Number(订单.rows[0]?.count || 0);
+    if (报价数) 条件.push(`${报价数} 份未结束报价`);
+    if (订单数) 条件.push(`${订单数} 个未完成订单`);
+  }
+  if (条件.length) {
+    throw new 应用错误(
+      "V3_DELETE_DEPENDENCY_ACTIVE",
+      `${业务删除类型名称(类型)}仍关联${条件.join("、")}，请先处理后再删除。`,
+      409,
+    );
+  }
+}
+
+async function 创建业务删除审批(
+  client: PoolClient,
+  类型: 业务删除目标类型,
+  目标: 业务删除目标快照,
+  用户: 业务用户上下文,
+  删除原因: string,
+): Promise<string> {
+  const result = await client.query<{ id: string }>(
+    `
+    INSERT INTO ops.approvals (
+      approval_type_code, target_type, target_id, applicant_user_id,
+      applicant_partner_id, status_code, created_at, updated_at, extra_json
+    )
+    VALUES ('business_deletion', $1, $2::uuid, $3::uuid, NULLIF($4, '')::uuid, 'pending', now(), now(), $5::jsonb)
+    RETURNING id::text AS id
+    `,
+    [
+      类型,
+      目标.id,
+      用户.userId,
+      类型 === "partner" ? "" : 目标.渠道编号,
+      JSON.stringify({
+        status: "pending",
+        type: "business_deletion",
+        approvalTypeCode: "business_deletion",
+        targetType: 类型,
+        targetId: 目标.id,
+        targetNo: 目标.业务编号,
+        targetName: 目标.名称,
+        customerName: 目标.客户名称,
+        targetPartnerName: 目标.渠道名称,
+        regionId: 目标.区域编号,
+        region: 目标.区域名称,
+        originalStatus: 目标.状态,
+        originalStatusName: 目标.状态名称,
+        deleteReason: 删除原因,
+        createdBy: 用户.displayName || 用户.username,
+        applicantName: 用户.displayName || 用户.username,
+      }),
+    ],
+  );
+  const approvalId = result.rows[0]?.id;
+  if (!approvalId) {
+    throw new 应用错误("V3_DELETE_APPROVAL_WRITE_FAILED", "删除审批写入失败。", 500);
+  }
+  await client.query(
+    `
+    INSERT INTO ops.approval_events (approval_id, event_code, to_status_code, reason, extra_json)
+    VALUES ($1::uuid, 'submit', 'pending', $2, $3::jsonb)
+    `,
+    [approvalId, 删除原因, JSON.stringify({ actorName: 用户.displayName || 用户.username })],
+  );
+  return approvalId;
+}
+
+async function 应用业务软删除(
+  client: PoolClient,
+  类型: 业务删除目标类型,
+  目标: 业务删除目标快照,
+  操作人编号: string,
+  删除原因: string,
+  审批编号: string | null,
+): Promise<void> {
+  if (类型 === "partner") {
+    const 归档原因 = JSON.stringify({
+      deletedAt: new Date().toISOString(),
+      deleteReason: 删除原因,
+      status: "archived",
+    });
+    await client.query(
+      `
+      UPDATE channel.partners
+      SET status_code = 'archived',
+          deleted_at = now(),
+          deleted_by_user_id = $2::uuid,
+          delete_reason = $3,
+          delete_approval_id = $4::uuid,
+          updated_at = now(),
+          row_version = row_version + 1,
+          extra_json = extra_json || $5::jsonb
+      WHERE id = $1::uuid AND deleted_at IS NULL
+      `,
+      [目标.id, 操作人编号, 删除原因, 审批编号, 归档原因],
+    );
+    await client.query(
+      `
+      UPDATE channel.partner_members
+      SET status_code = 'disabled',
+          ended_at = COALESCE(ended_at, now()),
+          archived_at = COALESCE(archived_at, now()),
+          archive_reason = COALESCE(NULLIF(archive_reason, ''), $2),
+          updated_at = now(),
+          row_version = row_version + 1
+      WHERE partner_id = $1::uuid AND archived_at IS NULL
+      `,
+      [目标.id, `渠道商已归档：${删除原因}`],
+    );
+    await client.query(
+      `
+      UPDATE channel.partner_relations
+      SET ended_at = now()
+      WHERE (parent_partner_id = $1::uuid OR child_partner_id = $1::uuid)
+        AND ended_at IS NULL
+      `,
+      [目标.id],
+    );
+    await client.query(
+      `
+      UPDATE channel.partner_profiles
+      SET status_code = 'disabled'
+      WHERE partner_id = $1::uuid AND status_code = 'active'
+      `,
+      [目标.id],
+    );
+    const 待审账号审批 = await client.query<{ id: string }>(
+      `
+      UPDATE ops.approvals
+      SET status_code = 'cancelled', updated_at = now(),
+          extra_json = extra_json || $3::jsonb
+      WHERE applicant_partner_id = $1::uuid
+        AND status_code = 'pending'
+        AND approval_type_code <> 'business_deletion'
+        AND ($2::uuid IS NULL OR id <> $2::uuid)
+      RETURNING id::text AS id
+      `,
+      [
+        目标.id,
+        审批编号,
+        JSON.stringify({
+          status: "cancelled",
+          reviewRemark: "渠道商已归档，待处理账号审批自动关闭。",
+          reviewedAt: new Date().toISOString(),
+        }),
+      ],
+    );
+    for (const 审批 of 待审账号审批.rows) {
+      await client.query(
+        `
+        INSERT INTO ops.approval_events (
+          approval_id, event_code, from_status_code, to_status_code, reason, extra_json
+        )
+        VALUES ($1::uuid, 'cancel', 'pending', 'cancelled', $2, $3::jsonb)
+        `,
+        [审批.id, "渠道商已归档，待处理账号审批自动关闭。", JSON.stringify({ actorName: "系统" })],
+      );
+    }
+    return;
+  }
+  if (类型 === "customer") {
+    await client.query(
+      `
+      UPDATE crm.customers
+      SET deleted_at = now(), deleted_by_user_id = $2::uuid, delete_reason = $3,
+          delete_approval_id = $4::uuid, updated_at = now(),
+          extra_json = extra_json || $5::jsonb
+      WHERE id = $1::uuid AND deleted_at IS NULL
+      `,
+      [
+        目标.客户编号,
+        操作人编号,
+        删除原因,
+        审批编号,
+        JSON.stringify({ deletedAt: new Date().toISOString(), deleteReason: 删除原因 }),
+      ],
+    );
+    const 报备结果 = await client.query<{ id: string }>(
+      `
+      UPDATE crm.registrations
+      SET deleted_at = now(), deleted_by_user_id = $2::uuid, delete_reason = $3,
+          delete_approval_id = $4::uuid, updated_at = now(),
+          extra_json = extra_json || $5::jsonb
+      WHERE customer_id = $1::uuid AND deleted_at IS NULL
+      RETURNING id::text AS id
+      `,
+      [
+        目标.客户编号,
+        操作人编号,
+        删除原因,
+        审批编号,
+        JSON.stringify({ deletedAt: new Date().toISOString(), deleteReason: 删除原因 }),
+      ],
+    );
+    const 报备编号列表 = 报备结果.rows.map((row) => row.id);
+    if (报备编号列表.length) {
+      const 待审报备 = await client.query<{ id: string }>(
+        `
+        UPDATE ops.approvals
+        SET status_code = 'cancelled', updated_at = now(),
+            extra_json = extra_json || $2::jsonb
+        WHERE target_type = 'registration'
+          AND target_id = ANY($1::uuid[])
+          AND status_code = 'pending'
+        RETURNING id::text AS id
+        `,
+        [
+          报备编号列表,
+          JSON.stringify({
+            status: "cancelled",
+            reviewRemark: "客户已归档，待处理报备审批自动关闭。",
+            reviewedAt: new Date().toISOString(),
+          }),
+        ],
+      );
+      for (const 审批 of 待审报备.rows) {
+        await client.query(
+          `
+          INSERT INTO ops.approval_events (
+            approval_id, event_code, from_status_code, to_status_code, reason, extra_json
+          )
+          VALUES ($1::uuid, 'cancel', 'pending', 'cancelled', $2, $3::jsonb)
+          `,
+          [审批.id, "客户已归档，待处理报备审批自动关闭。", JSON.stringify({ actorName: "系统" })],
+        );
+      }
+    }
+    return;
+  }
+  const 表名 = 类型 === "opportunity" ? "crm.opportunities" : "crm.orders";
+  await client.query(
+    `
+    UPDATE ${表名}
+    SET deleted_at = now(), deleted_by_user_id = $2::uuid, delete_reason = $3,
+        delete_approval_id = $4::uuid, updated_at = now(),
+        extra_json = extra_json || $5::jsonb
+    WHERE id = $1::uuid AND deleted_at IS NULL
+    `,
+    [
+      目标.id,
+      操作人编号,
+      删除原因,
+      审批编号,
+      JSON.stringify({ deletedAt: new Date().toISOString(), deleteReason: 删除原因 }),
+    ],
+  );
+}
+
+async function 校验客户物理删除依赖(
+  client: PoolClient,
+  目标: 业务删除目标快照,
+): Promise<{ 商机数: number; 报价数: number; 订单数: number; 合并数: number }> {
+  const [商机, 报价, 订单, 合并客户, 迁移修复] = await Promise.all([
+    client.query<{ count: string }>(
+      "SELECT COUNT(*)::text AS count FROM crm.opportunities WHERE customer_id=$1::uuid",
+      [目标.客户编号],
+    ),
+    client.query<{ count: string }>(
+      "SELECT COUNT(*)::text AS count FROM crm.quotes WHERE customer_id=$1::uuid",
+      [目标.客户编号],
+    ),
+    client.query<{ count: string }>(
+      "SELECT COUNT(*)::text AS count FROM crm.orders WHERE customer_id=$1::uuid",
+      [目标.客户编号],
+    ),
+    client.query<{ count: string }>(
+      "SELECT COUNT(*)::text AS count FROM crm.customers WHERE merged_to_customer_id=$1::uuid",
+      [目标.客户编号],
+    ),
+    client.query<{ count: string }>(
+      `SELECT COUNT(*)::text AS count
+       FROM migration.region_price_adjust_profit_repairs
+       WHERE quote_id IN (SELECT id FROM crm.quotes WHERE customer_id=$1::uuid)`,
+      [目标.客户编号],
+    ),
+  ]);
+  const 商机数 = Number(商机.rows[0]?.count || 0);
+  const 报价数 = Number(报价.rows[0]?.count || 0);
+  const 订单数 = Number(订单.rows[0]?.count || 0);
+  const 合并数 = Number(合并客户.rows[0]?.count || 0);
+  const 迁移修复数 = Number(迁移修复.rows[0]?.count || 0);
+  if (合并数) {
+    throw new 应用错误(
+      "V3_CUSTOMER_PHYSICAL_DELETE_DEPENDENCY",
+      `客户下存在${合并数} 个已合并客户，不能物理删除。`,
+      409,
+    );
+  }
+  if (迁移修复数) {
+    throw new 应用错误(
+      "V3_CUSTOMER_PHYSICAL_DELETE_MIGRATION",
+      "客户报价存在迁移修复记录，不能自动物理删除；请先处理迁移修复记录。",
+      409,
+    );
+  }
+  return { 商机数, 报价数, 订单数, 合并数 };
+}
+
+async function 物理删除客户(
+  client: PoolClient,
+  目标: 业务删除目标快照,
+): Promise<{ 商机数: number; 报价数: number; 报备数: number; 订单数: number }> {
+  const [商机, 报价, 报备, 订单] = await Promise.all([
+    client.query<{ count: string }>(
+      "SELECT COUNT(*)::text AS count FROM crm.opportunities WHERE customer_id=$1::uuid",
+      [目标.客户编号],
+    ),
+    client.query<{ count: string }>(
+      "SELECT COUNT(*)::text AS count FROM crm.quotes WHERE customer_id=$1::uuid",
+      [目标.客户编号],
+    ),
+    client.query<{ count: string }>(
+      "SELECT COUNT(*)::text AS count FROM crm.registrations WHERE customer_id=$1::uuid",
+      [目标.客户编号],
+    ),
+    client.query<{ count: string }>(
+      "SELECT COUNT(*)::text AS count FROM crm.orders WHERE customer_id=$1::uuid",
+      [目标.客户编号],
+    ),
+  ]);
+  await client.query(
+    `UPDATE crm.orders o
+     SET customer_id=NULL,
+         quote_id=NULL,
+         extra_json=o.extra_json || jsonb_build_object(
+           'detachedCustomerId',o.customer_id::text,
+           'detachedCustomerName',c.customer_name,
+           'customerName',COALESCE(o.extra_json->>'customerName',c.customer_name),
+           'customer',COALESCE(o.extra_json->>'customer',c.customer_name),
+           'detachedQuoteId',o.quote_id::text,
+           'detachedAt',now()
+         ),
+         updated_at=now(),
+         row_version=row_version+1
+     FROM crm.customers c
+     WHERE o.customer_id=$1::uuid AND c.id=o.customer_id`,
+    [目标.客户编号],
+  );
+  await client.query("DELETE FROM crm.quotes WHERE customer_id=$1::uuid", [目标.客户编号]);
+  await client.query("DELETE FROM crm.opportunities WHERE customer_id=$1::uuid", [目标.客户编号]);
+  await client.query("DELETE FROM crm.registrations WHERE customer_id=$1::uuid", [目标.客户编号]);
+  await client.query("DELETE FROM crm.customer_aliases WHERE customer_id=$1::uuid", [
+    目标.客户编号,
+  ]);
+  const 结果 = await client.query("DELETE FROM crm.customers WHERE id=$1::uuid", [目标.客户编号]);
+  if (结果.rowCount !== 1) {
+    throw new 应用错误(
+      "V3_CUSTOMER_PHYSICAL_DELETE_FAILED",
+      "客户物理删除失败，请刷新后重试。",
+      409,
+    );
+  }
+  return {
+    商机数: Number(商机.rows[0]?.count || 0),
+    报价数: Number(报价.rows[0]?.count || 0),
+    报备数: Number(报备.rows[0]?.count || 0),
+    订单数: Number(订单.rows[0]?.count || 0),
+  };
+}
+
+async function 取消客户关联待审事项(
+  client: PoolClient,
+  客户编号: string,
+  原因: string,
+): Promise<void> {
+  await client.query(
+    `UPDATE ops.approvals
+     SET status_code='cancelled',updated_at=now(),
+         extra_json=extra_json || $2::jsonb
+     WHERE status_code='pending'
+       AND (
+         (target_type='registration' AND target_id IN (
+           SELECT id FROM crm.registrations WHERE customer_id=$1::uuid
+         ))
+         OR (target_type='opportunity' AND target_id IN (
+           SELECT id FROM crm.opportunities WHERE customer_id=$1::uuid
+         ))
+         OR (target_type='quote' AND target_id IN (
+           SELECT id FROM crm.quotes WHERE customer_id=$1::uuid
+         ))
+       )`,
+    [
+      客户编号,
+      JSON.stringify({
+        status: "cancelled",
+        reviewRemark: `客户已物理删除：${原因}`,
+        reviewedAt: new Date().toISOString(),
+      }),
+    ],
+  );
+}
+
+async function 取消其他待处理删除审批(
+  client: PoolClient,
+  类型: 业务删除目标类型,
+  目标编号: string,
+  当前审批编号: string | null,
+  用户: 业务用户上下文,
+  原因: string,
+): Promise<void> {
+  const result = await client.query<{ id: string }>(
+    `
+    UPDATE ops.approvals
+    SET status_code = 'cancelled', updated_at = now(),
+        extra_json = extra_json || $4::jsonb
+    WHERE approval_type_code = 'business_deletion'
+      AND target_type = $1
+      AND target_id = $2::uuid
+      AND status_code = 'pending'
+      AND ($3::uuid IS NULL OR id <> $3::uuid)
+    RETURNING id::text AS id
+    `,
+    [
+      类型,
+      目标编号,
+      当前审批编号,
+      JSON.stringify({
+        status: "cancelled",
+        reviewRemark: 原因,
+        reviewedByName: 用户.displayName || 用户.username,
+        reviewedAt: new Date().toISOString(),
+      }),
+    ],
+  );
+  for (const 审批 of result.rows) {
+    await client.query(
+      `
+      INSERT INTO ops.approval_events (
+        approval_id, event_code, from_status_code, to_status_code, reason, extra_json
+      )
+      VALUES ($1::uuid, 'cancel', 'pending', 'cancelled', $2, $3::jsonb)
+      `,
+      [审批.id, 原因, JSON.stringify({ actorName: 用户.displayName || 用户.username })],
+    );
+  }
+}
+
+async function 写入业务删除待审批通知(
+  client: PoolClient,
+  类型: 业务删除目标类型,
+  目标: 业务删除目标快照,
+  审批编号: string,
+  删除原因: string,
+): Promise<void> {
+  const 类型名称 = 业务删除类型名称(类型);
+  await client.query(
+    `
+    INSERT INTO ops.notifications (recipient_user_id, title, content, status_code, extra_json)
+    SELECT DISTINCT 用户.id, $1, $2, 'unread', $3::jsonb
+    FROM iam.users 用户
+    JOIN iam.user_roles 用户角色 ON 用户角色.user_id = 用户.id
+    JOIN iam.roles 角色 ON 角色.id = 用户角色.role_id
+      AND 角色.status_code = 'active' AND 角色.role_code = 'superadmin'
+    WHERE 用户.status_code = 'active'
+    `,
+    [
+      `待审批：删除${类型名称}`,
+      `区域管理员申请删除${类型名称}「${目标.名称}」，原因：${删除原因}。请进入审核中心处理。`,
+      JSON.stringify({
+        approvalId: 审批编号,
+        targetType: 类型,
+        targetId: 目标.id,
+        targetNo: 目标.业务编号,
+        deleteReason: 删除原因,
+      }),
+    ],
+  );
+}
+
+async function 写入业务删除结果通知(
+  client: PoolClient,
+  审批编号: string,
+  类型: 业务删除目标类型,
+  目标: 业务删除目标快照,
+  状态: "approved" | "rejected",
+  原因: string,
+): Promise<void> {
+  const 结果 = await client.query<{ applicant_user_id: string | null }>(
+    `SELECT applicant_user_id::text AS applicant_user_id FROM ops.approvals WHERE id = $1::uuid`,
+    [审批编号],
+  );
+  const 申请人 = 结果.rows[0]?.applicant_user_id;
+  if (!申请人) return;
+  const 类型名称 = 业务删除类型名称(类型);
+  await client.query(
+    `
+    INSERT INTO ops.notifications (recipient_user_id, title, content, status_code, extra_json)
+    VALUES ($1::uuid, $2, $3, 'unread', $4::jsonb)
+    `,
+    [
+      申请人,
+      状态 === "approved" ? `删除审批已通过：${类型名称}` : `删除审批已驳回：${类型名称}`,
+      状态 === "approved"
+        ? `${类型名称}「${目标.名称}」已归档。审批意见：${原因 || "审核通过"}。`
+        : `删除${类型名称}「${目标.名称}」的申请已驳回。驳回原因：${原因}。`,
+      JSON.stringify({ approvalId: 审批编号, targetType: 类型, targetId: 目标.id, status: 状态 }),
+    ],
+  );
+}
+
 async function 写入审计日志(
   db: 数据库执行器,
   输入: {
@@ -9042,7 +12708,10 @@ function 读取对象布尔(来源: Record<string, unknown>, key: string, fallba
   return fallback;
 }
 
-function 构建正式报价单数据(记录: 阶段9记录): 正式报价单数据 {
+function 构建正式报价单数据(
+  记录: 阶段9记录,
+  选项: { 隐藏明细价格?: boolean } = {},
+): 正式报价单数据 {
   const 原始 = 记录.原始数据 || {};
   const 隐藏价格 = 解析报价类型(原始.quoteTypeCode) === "standard" || 原始.priceVisible === false;
   const 工作量快照 = 是对象(原始.workloadSnapshot) ? 原始.workloadSnapshot : {};
@@ -9101,6 +12770,7 @@ function 构建正式报价单数据(记录: 阶段9记录): 正式报价单数�
     ...(读取对象文本(原始, "validDays") ? { 有效期: 读取对象文本(原始, "validDays") } : {}),
     报价状态: 记录.状态名称,
     ...(隐藏价格 ? { 隐藏价格: true } : {}),
+    ...(选项.隐藏明细价格 ? { 隐藏明细价格: true } : {}),
     ...(读取对象文本(原始, "workloadSummary") || 读取对象文本(工作量快照, "workloadSummary")
       ? {
           工作量说明:
@@ -9394,19 +13064,39 @@ function 构建审核数据范围条件(用户: 业务用户上下文, 参数: u
   }
 
   if (用户.roleCode === "region_manager" || 用户.dataScopeCode === "region") {
-    // 区管只能看到当前阶段真正可处理的订单审批。
-    // 一级确认完成前由渠道处理，超管确认阶段由超管处理，都不能进入区管待办。
-    const 订单阶段条件 = `(
+    // 区管只看到本区域审批；订单待办进一步按指定区管定向。
+    // 一级确认前由渠道处理，超管确认由超管处理；存量订单未指定区管时沿用同区域兜底。
+    参数.push(用户.userId);
+    const 指定区管参数 = 参数.length;
+    const 构建订单阶段条件 = (区域条件: string) => `(
       "原始数据"->>'targetType' NOT IN ('order', 'order_revision')
-      OR COALESCE("原始数据"->>'orderStatus', '') IN ('primary_confirmed', 'region_pending')
+      OR COALESCE("原始数据"->>'orderStatus', '') NOT IN (
+        'pending_primary_confirm', 'primary_confirmed', 'region_pending', 'pending_superadmin_confirm'
+      )
+      OR (
+        COALESCE("原始数据"->>'orderStatus', '') IN ('primary_confirmed', 'region_pending')
+        AND (
+          "原始数据"->>'assigneeUserId' = $${指定区管参数}
+          OR (
+            COALESCE("原始数据"->>'assigneeUserId', '') = ''
+            AND ${区域条件}
+          )
+        )
+      )
+    )`;
+    const 定向商机审批条件 = `(
+      COALESCE("原始数据"->>'approvalTypeCode', '') <> 'opportunity_creation'
+      OR COALESCE("原始数据"->>'assigneeUserId', '') IN ('', $${指定区管参数})
     )`;
     if (用户.regionId) {
       参数.push(用户.regionId);
-      return `"原始数据"->>'regionId' = $${参数.length} AND ${订单阶段条件}`;
+      const 区域条件 = `"原始数据"->>'regionId' = $${参数.length}`;
+      return `${区域条件} AND ${构建订单阶段条件(区域条件)} AND ${定向商机审批条件}`;
     }
     if (用户.regionName) {
       参数.push("%" + 用户.regionName + "%");
-      return `("区域" ILIKE $${参数.length} OR "原始数据"->>'region' ILIKE $${参数.length}) AND ${订单阶段条件}`;
+      const 区域条件 = `("区域" ILIKE $${参数.length} OR "原始数据"->>'region' ILIKE $${参数.length})`;
+      return `${区域条件} AND ${构建订单阶段条件(区域条件)} AND ${定向商机审批条件}`;
     }
     return "false";
   }
@@ -9488,6 +13178,26 @@ function 报备查询SQL(where: string): string {
         'reviewedByName', COALESCE(NULLIF(r.extra_json->>'reviewedByName', ''), NULLIF(r.extra_json->>'approvedBy', ''), ''),
         'reviewedAt', COALESCE(NULLIF(r.extra_json->>'reviewedAt', ''), NULLIF(r.extra_json->>'approvedAt', ''), ''),
         'customerUuid', COALESCE(r.customer_id::text, ''),
+        'internalCrmSync', jsonb_build_object(
+          'statusCode', COALESCE(internal_sync.status_code, 'not_synced'),
+          'statusName', CASE COALESCE(internal_sync.status_code, 'not_synced')
+            WHEN 'pending' THEN '排队中'
+            WHEN 'processing' THEN '同步中'
+            WHEN 'succeeded' THEN '已送达'
+            WHEN 'failed' THEN '同步失败'
+            WHEN 'manual' THEN '待人工处理'
+            ELSE '未同步'
+          END,
+          'externalId', COALESCE(internal_sync.external_id, ''),
+          'externalNo', COALESCE(internal_sync.external_no, ''),
+          'externalState', COALESCE(internal_sync.external_state, ''),
+          'lastError', COALESCE(internal_sync.last_error, ''),
+          'lastAttemptAt', internal_sync.last_attempt_at,
+          'succeededAt', internal_sync.succeeded_at,
+          'nextRetryAt', internal_sync.next_retry_at,
+          'attemptCount', COALESCE(internal_sync.attempt_count, 0),
+          'defaults', COALESCE(internal_sync.defaults_json, '{}'::jsonb)
+        ),
         -- 当前状态只保留最后结论；驳回后重新提交时，历史意见必须从审批事件表完整带回。
         'approvalHistory', COALESCE(report_approval_history.events, '[]'::jsonb)
       ) AS "原始数据"
@@ -9496,6 +13206,9 @@ function 报备查询SQL(where: string): string {
     LEFT JOIN channel.partners p ON p.id = r.partner_id
     LEFT JOIN iam.users u ON u.id = r.owner_user_id
     LEFT JOIN org.regions reg ON reg.id = r.region_id
+    LEFT JOIN integration.internal_crm_sync_records internal_sync
+      ON internal_sync.entity_type = 'customer'
+     AND internal_sync.source_id = r.customer_id
     LEFT JOIN LATERAL (
       SELECT COALESCE(
         jsonb_agg(
@@ -9519,10 +13232,12 @@ function 报备查询SQL(where: string): string {
         AND approval.target_id = r.id
     ) report_approval_history ON true
     WHERE ${where}
+      AND r.deleted_at IS NULL
+      AND c.deleted_at IS NULL
   `;
 }
 
-function 商机查询SQL(where: string): string {
+function 商机查询SQL(where: string, 返回商机联动 = false): string {
   return `
     SELECT
       o.id::text AS "id",
@@ -9543,14 +13258,51 @@ function 商机查询SQL(where: string): string {
       COALESCE(o.expected_amount, 0) AS "金额",
       o.created_at AS "创建时间",
       o.updated_at AS "更新时间",
-      ''::text AS "审批人",
+       ''::text AS "审批人",
       ''::text AS "审批时间",
+      ${返回商机联动 ? `o.v2_source_id AS "历史来源编号",` : ""}
+      ${
+        返回商机联动
+          ? `jsonb_build_object(
+        'customerId', COALESCE(c.id::text, ''),
+        'contact', COALESCE(NULLIF(c.extra_json->>'contact', ''), NULLIF(c.extra_json->>'联系人', ''), ''),
+        'contactPosition', COALESCE(NULLIF(c.extra_json->>'position', ''), NULLIF(c.extra_json->>'职务', ''), NULLIF(c.extra_json->>'contactTitle', ''), ''),
+        'contactPhone', COALESCE(NULLIF(c.extra_json->>'phone', ''), NULLIF(c.extra_json->>'联系电话', ''), ''),
+        'contactEmail', COALESCE(NULLIF(c.extra_json->>'email', ''), NULLIF(c.extra_json->>'邮箱', ''), NULLIF(c.extra_json->>'联系邮箱', ''), ''),
+        'registeredAddress', COALESCE(NULLIF(c.extra_json->>'address', ''), NULLIF(c.extra_json->>'注册地址', ''), ''),
+        'stageCode', COALESCE(o.stage_code, ''),
+        'stageName', COALESCE(o.raw_stage_name, ''),
+        'followupCount', COALESCE(followup_history.total_count, 0),
+        'latestFollowupAt', COALESCE(to_char(
+          followup_history.latest_followup_at AT TIME ZONE 'UTC',
+          'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'
+        ), '')
+      ) AS "开放商机扩展",`
+          : ""
+      }
       o.extra_json || jsonb_build_object(
+        'stage', COALESCE(o.stage_code, ''),
+        'stageCode', COALESCE(o.stage_code, ''),
+        'stageName', COALESCE(o.raw_stage_name, ''),
+        'rawStageName', COALESCE(o.raw_stage_name, ''),
+        'status', COALESCE(o.status_code, ''),
         'partnerUuid', COALESCE(o.partner_id::text, ''),
         'partnerId', COALESCE(p.v2_source_id, p.partner_code, o.partner_id::text, o.extra_json->>'partnerId', ''),
         'assignedPartnerId', COALESCE(p.v2_source_id, p.partner_code, o.partner_id::text, o.extra_json->>'assignedPartnerId', ''),
         'partnerName', COALESCE(p.partner_name, o.extra_json->>'partnerName', ''),
         'assignedPartnerName', COALESCE(p.partner_name, o.extra_json->>'assignedPartnerName', ''),
+        'primaryPartnerId', COALESCE(o.primary_partner_id::text, ''),
+        'primaryPartnerName', COALESCE(primary_partner.partner_name, ''),
+        'secondaryPartnerId', CASE
+          WHEN COALESCE(p.partner_level_code, '') = 'secondary' THEN COALESCE(o.partner_id::text, '')
+          ELSE ''
+        END,
+        'secondaryPartnerName', CASE
+          WHEN COALESCE(p.partner_level_code, '') = 'secondary' THEN COALESCE(p.partner_name, '')
+          ELSE ''
+        END,
+        'assignedRegionManagerUserId', COALESCE(o.assigned_region_manager_user_id::text, ''),
+        'assignedRegionManagerName', COALESCE(assigned_manager.display_name, ''),
         'ownerUserUuid', COALESCE(o.owner_user_id::text, ''),
         'assignedStaffId', COALESCE(u.v2_source_id, u.username::text, o.owner_user_id::text, o.extra_json->>'assignedStaffId', ''),
         'assignedStaffUserId', COALESCE(u.v2_source_id, u.username::text, o.owner_user_id::text, o.extra_json->>'assignedStaffUserId', ''),
@@ -9562,19 +13314,70 @@ function 商机查询SQL(where: string): string {
         'region', COALESCE(reg.region_name, o.extra_json->>'region', ''),
         'registrationUuid', COALESCE(report.id::text, ''),
         'registrationNo', COALESCE(report.registration_no, report.v2_source_id, report.id::text, ''),
+        'sourceLeadId', COALESCE(source_lead.id::text, NULLIF(report.extra_json->>'leadId', ''), ''),
+        'sourceLeadNo', COALESCE(source_lead.lead_no, NULLIF(report.extra_json->>'leadNo', ''), ''),
+        'sourceLeadName', COALESCE(source_lead.lead_name, NULLIF(report.extra_json->>'leadName', ''), ''),
+        'sourceLeadTypeCode', COALESCE(source_lead.lead_type_code, NULLIF(report.extra_json->>'leadTypeCode', ''), ''),
+        'sourceLeadTypeName', CASE source_lead.lead_type_code
+          WHEN 'ordinary_sales' THEN '普通销售线索'
+          WHEN 'tender' THEN '招投标线索'
+          WHEN 'security_ransomware' THEN '勒索事件'
+          WHEN 'security_data_leak' THEN '泄密事件'
+          WHEN 'security_other' THEN '其他安全事件'
+          ELSE COALESCE(source_lead.lead_type_code, '')
+        END,
         'quoteUuid', COALESCE(linked_quote.id::text, ''),
         'quoteNo', COALESCE(linked_quote.quote_no, linked_quote.v2_source_id, linked_quote.id::text, ''),
         'linkedProductOrderIds', COALESCE(linked_product_orders.order_ids, '[]'::jsonb),
         'linkedProductOrders', COALESCE(linked_product_orders.orders, '[]'::jsonb),
         'followups', COALESCE(followup_history.followups, '[]'::jsonb),
-        'followupCount', jsonb_array_length(COALESCE(followup_history.followups, '[]'::jsonb))
+        'followupCount', jsonb_array_length(COALESCE(followup_history.followups, '[]'::jsonb)),
+        'approvalStatus', COALESCE(o.approval_status_code, 'approved'),
+        'approvalStatusName', CASE COALESCE(o.approval_status_code, 'approved')
+          WHEN 'pending' THEN '待区管审批'
+          WHEN 'approved' THEN '已通过'
+          WHEN 'rejected' THEN '已驳回'
+          WHEN 'cancelled' THEN '已取消'
+          ELSE '已通过'
+        END,
+        'approvalId', COALESCE(o.approval_id::text, ''),
+        'approvalSubmittedAt', o.approval_submitted_at,
+        'approvalCompletedAt', o.approval_completed_at,
+        'approvalApprovedByUserId', COALESCE(o.approval_approved_by_user_id::text, ''),
+        'approvalRejectionReason', COALESCE(o.approval_rejection_reason, ''),
+        'internalCrmSync', jsonb_build_object(
+          'statusCode', COALESCE(internal_sync.status_code, 'not_synced'),
+          'statusName', CASE COALESCE(internal_sync.status_code, 'not_synced')
+            WHEN 'pending' THEN '排队中'
+            WHEN 'processing' THEN '同步中'
+            WHEN 'succeeded' THEN '已送达'
+            WHEN 'failed' THEN '同步失败'
+            WHEN 'manual' THEN '待人工处理'
+            ELSE '未同步'
+          END,
+          'externalId', COALESCE(internal_sync.external_id, ''),
+          'externalNo', COALESCE(internal_sync.external_no, ''),
+          'externalState', COALESCE(internal_sync.external_state, ''),
+          'lastError', COALESCE(internal_sync.last_error, ''),
+          'lastAttemptAt', internal_sync.last_attempt_at,
+          'succeededAt', internal_sync.succeeded_at,
+          'nextRetryAt', internal_sync.next_retry_at,
+          'attemptCount', COALESCE(internal_sync.attempt_count, 0),
+          'defaults', COALESCE(internal_sync.defaults_json, '{}'::jsonb)
+        )
       ) AS "原始数据"
     FROM crm.opportunities o
     LEFT JOIN crm.customers c ON c.id = o.customer_id
     LEFT JOIN channel.partners p ON p.id = o.partner_id
+    LEFT JOIN channel.partners primary_partner ON primary_partner.id = o.primary_partner_id
     LEFT JOIN iam.users u ON u.id = o.owner_user_id
+    LEFT JOIN iam.users assigned_manager ON assigned_manager.id = o.assigned_region_manager_user_id
     LEFT JOIN org.regions reg ON reg.id = o.region_id
+    LEFT JOIN integration.internal_crm_sync_records internal_sync
+      ON internal_sync.entity_type = 'opportunity'
+     AND internal_sync.source_id = o.id
     LEFT JOIN crm.registrations report ON report.id = o.registration_id
+    LEFT JOIN crm.leads source_lead ON source_lead.id = o.source_lead_id
     LEFT JOIN LATERAL (
       SELECT q.id, q.v2_source_id, q.quote_no
       FROM crm.quotes q
@@ -9598,21 +13401,25 @@ function 商机查询SQL(where: string): string {
       WHERE relation.opportunity_id = o.id
     ) linked_product_orders ON true
     LEFT JOIN LATERAL (
-      SELECT jsonb_agg(
-        jsonb_build_object(
-          'id', history.id,
-          'content', history.content,
-          'method', COALESCE(history.extra_json->>'method', ''),
-          'stage', COALESCE(NULLIF(history.extra_json->>'stage', ''), history.stage_from_history, ''),
-          'nextStep', COALESCE(history.extra_json->>'nextStep', ''),
-          'attachments', COALESCE(history.extra_json->'attachments', '[]'::jsonb),
-          'nextFollowAt', COALESCE(to_char(history.next_action_at, 'YYYY-MM-DD"T"HH24:MI:SS'), ''),
-          'actorName', COALESCE(history.actor_name, history.extra_json->>'actorName', ''),
-          'createdAt', COALESCE(to_char(history.followup_at, 'YYYY-MM-DD"T"HH24:MI:SS'), '')
-        ) ORDER BY history.followup_at DESC, history.id DESC
-      ) AS followups
+      SELECT
+        jsonb_agg(
+          jsonb_build_object(
+            'id', history.id,
+            'content', history.content,
+            'method', COALESCE(history.extra_json->>'method', ''),
+            'stage', COALESCE(NULLIF(history.extra_json->>'stage', ''), history.stage_from_history, ''),
+            'nextStep', COALESCE(history.extra_json->>'nextStep', ''),
+            'attachments', COALESCE(history.extra_json->'attachments', '[]'::jsonb),
+            'nextFollowAt', COALESCE(to_char(history.next_action_at, 'YYYY-MM-DD"T"HH24:MI:SS'), ''),
+            'actorName', COALESCE(history.actor_name, history.extra_json->>'actorName', ''),
+            'createdAt', COALESCE(to_char(history.followup_at, 'YYYY-MM-DD"T"HH24:MI:SS'), '')
+          ) ORDER BY history.followup_at DESC, history.id DESC
+        ) AS followups,
+        COALESCE(MAX(history.total_count), 0) AS total_count,
+        MAX(history.followup_at) AS latest_followup_at
       FROM (
         SELECT f.id::text AS id, f.followup_at, f.next_action_at, f.content, f.extra_json,
+          COUNT(*) OVER ()::int AS total_count,
           COALESCE(actor.display_name, f.extra_json->>'actorName', '') AS actor_name,
           COALESCE(
             (
@@ -9633,6 +13440,7 @@ function 商机查询SQL(where: string): string {
       ) history
     ) followup_history ON true
     WHERE ${where}
+      AND o.deleted_at IS NULL
   `;
 }
 
@@ -9907,6 +13715,8 @@ function 订单查询SQL(where: string): string {
         ),
         'pricingStatus', o.pricing_status_code,
         'pricingStatusName', CASE WHEN o.pricing_status_code = 'priced' THEN '已定价' ELSE '待区管定价' END,
+        'assignedRegionManagerUserId', COALESCE(o.assigned_region_manager_user_id::text, ''),
+        'assignedRegionManagerName', COALESCE(order_assigned_manager.display_name, ''),
         'regionId', COALESCE(p.region_id::text, ''),
         'region', COALESCE(reg.region_name, o.extra_json->>'region', p.extra_json->>'region', ''),
         'quoteUuid', COALESCE(related_quote.id::text, ''),
@@ -9938,6 +13748,8 @@ function 订单查询SQL(where: string): string {
     LEFT JOIN crm.customers c ON c.id = o.customer_id
     LEFT JOIN channel.partners p ON p.id = o.partner_id
     LEFT JOIN iam.users u ON u.id = o.owner_user_id
+    LEFT JOIN iam.users order_assigned_manager
+      ON order_assigned_manager.id = o.assigned_region_manager_user_id
     LEFT JOIN iam.users region_confirmer ON region_confirmer.id = o.region_confirmed_by_user_id
       OR (
         o.region_confirmed_by_user_id IS NULL
@@ -9976,6 +13788,11 @@ function 订单查询SQL(where: string): string {
           'itemName', oi.item_name,
           'productRefType', qi.product_ref_type,
           'productRefId', COALESCE(qi.product_ref_id::text, ''),
+          'categoryCode', COALESCE(产品分类.category_code, ''),
+          'categoryName', COALESCE(产品分类.category_name, ''),
+          'categoryNames', COALESCE(产品分类.category_names, '[]'::jsonb),
+          'moduleName', COALESCE(产品分类.module_name, ''),
+          'productTypeCode', COALESCE(产品分类.product_type_code, ''),
           'quantity', oi.quantity,
           'unitPrice', oi.unit_price,
           'lineAmount', oi.line_amount
@@ -9983,6 +13800,42 @@ function 订单查询SQL(where: string): string {
       ) AS items
       FROM crm.order_items oi
       LEFT JOIN crm.quote_items qi ON qi.id = oi.quote_item_id
+      LEFT JOIN LATERAL (
+        SELECT
+          MIN(分类.category_code) AS category_code,
+          MIN(分类.category_name) AS category_name,
+          COALESCE(
+            jsonb_agg(DISTINCT 分类.category_name)
+              FILTER (WHERE COALESCE(分类.category_name, '') <> ''),
+            '[]'::jsonb
+          ) AS category_names,
+          MIN(分类.module_name) AS module_name,
+          MIN(分类.product_type_code) AS product_type_code
+        FROM (
+          SELECT c.category_code, c.category_name, m.module_name, c.product_type_code
+          FROM catalog.product_features f
+          LEFT JOIN catalog.product_modules m ON m.id = f.module_id
+          LEFT JOIN catalog.product_categories c ON c.id = m.category_id
+          WHERE qi.product_ref_type = 'feature' AND f.id = qi.product_ref_id
+          UNION ALL
+          SELECT 'CAT-HW', '硬件产品', '', 'hardware'
+          WHERE qi.product_ref_type = 'hardware'
+          UNION ALL
+          SELECT c.category_code, c.category_name, m.module_name, c.product_type_code
+          FROM catalog.package_items pi
+          JOIN catalog.product_features f
+            ON pi.product_ref_type = 'feature' AND f.id = pi.product_ref_id
+          LEFT JOIN catalog.product_modules m ON m.id = f.module_id
+          LEFT JOIN catalog.product_categories c ON c.id = m.category_id
+          WHERE qi.product_ref_type = 'package' AND pi.package_id = qi.product_ref_id
+          UNION ALL
+          SELECT 'CAT-HW', '硬件产品', '', 'hardware'
+          FROM catalog.package_items pi
+          WHERE qi.product_ref_type = 'package'
+            AND pi.package_id = qi.product_ref_id
+            AND pi.product_ref_type = 'hardware'
+        ) 分类
+      ) 产品分类 ON true
       WHERE oi.order_id = o.id
     ) order_items ON true
     LEFT JOIN LATERAL (
@@ -10080,6 +13933,7 @@ function 订单查询SQL(where: string): string {
         AND (NOT legacy.is_v2_order OR COALESCE(h.reason, '') <> '升级补齐订单审批状态机初始记录')
     ) order_history ON true
     WHERE ${where}
+      AND o.deleted_at IS NULL
   `;
 }
 
@@ -10110,20 +13964,66 @@ function 渠道查询SQL(where: string): string {
         'uuid', p.id::text,
         'name', p.partner_name,
         'partnerName', p.partner_name,
-        'level', COALESCE(NULLIF(p.extra_json->>'level', ''), p.partner_level_code),
-        'partnerLevel', COALESCE(NULLIF(p.extra_json->>'partnerLevel', ''), p.partner_level_code),
+        'cooperationLevel', CASE LOWER(BTRIM(COALESCE(
+          NULLIF(p.extra_json->>'cooperationLevel', ''),
+          NULLIF(p.extra_json->>'level', ''),
+          'none'
+        )))
+          WHEN 'lep' THEN 'lep'
+          WHEN '核心渠道' THEN 'lep'
+          WHEN 'diamond' THEN 'diamond'
+          WHEN '钻石' THEN 'diamond'
+          WHEN 'gold' THEN 'gold'
+          WHEN '金牌' THEN 'gold'
+          WHEN 'silver' THEN 'silver'
+          WHEN '银牌' THEN 'silver'
+          WHEN 'bronze' THEN 'bronze'
+          WHEN '铜牌' THEN 'bronze'
+          WHEN 'industry' THEN 'industry'
+          WHEN '行业总代' THEN 'industry'
+          WHEN '总代' THEN 'industry'
+          ELSE 'none'
+        END,
+        'level', p.partner_level_code,
+        'partnerLevel', p.partner_level_code,
         'region', COALESCE(r.region_name, p.extra_json->>'region', ''),
         'city', COALESCE(NULLIF(p.city_name, ''), p.extra_json->>'city', ''),
         'contact', COALESCE(NULLIF(p.contact_name, ''), p.extra_json->>'contact', ''),
         'phone', COALESCE(NULLIF(p.contact_phone, ''), p.extra_json->>'phone', ''),
         'email', COALESCE(p.contact_email::text, p.extra_json->>'email', ''),
         'agreementNo', COALESCE(p.agreement_no, p.extra_json->>'agreementNo', ''),
+        'techServiceType', COALESCE(
+          NULLIF(档案.extra_json->>'techServiceType', ''),
+          NULLIF(p.extra_json->>'techServiceType', ''),
+          'none'
+        ),
         'countryCallingCode', COALESCE(NULLIF(p.country_calling_code, '86'), NULLIF(p.extra_json->>'countryCallingCode', '86'), ''),
         'parentPartnerIds', COALESCE(上级关系.ids, '[]'::jsonb),
         'parentPartnerNames', COALESCE(上级关系.names, '[]'::jsonb),
         'childPartnerIds', COALESCE(下级关系.ids, '[]'::jsonb),
         'childPartnerNames', COALESCE(下级关系.names, '[]'::jsonb),
         'status', CASE p.status_code WHEN 'disabled' THEN 'inactive' ELSE p.status_code END,
+        'cooperationStage', CASE
+          WHEN (合作环节.first_visit::int + 合作环节.training::int + 合作环节.customer_open::int
+            + 合作环节.certification::int + 合作环节.registration::int + 合作环节.first_order::int) = 0 THEN ''
+          WHEN 合作环节.first_visit AND 合作环节.training AND 合作环节.customer_open
+            AND 合作环节.certification AND 合作环节.registration AND 合作环节.first_order THEN '运营中'
+          WHEN 合作环节.first_order THEN '首单合作成功'
+          WHEN 合作环节.registration THEN '商机报备情况'
+          WHEN 合作环节.certification THEN '技术认证情况'
+          WHEN 合作环节.customer_open THEN '客户开放（协同拜访）'
+          WHEN 合作环节.training THEN '统一培训'
+          WHEN 合作环节.first_visit THEN '初次拜访'
+          ELSE ''
+        END,
+        'cooperationSteps', jsonb_build_object(
+          'firstVisit', 合作环节.first_visit,
+          'training', 合作环节.training,
+          'customerOpen', 合作环节.customer_open,
+          'certification', 合作环节.certification,
+          'registration', 合作环节.registration,
+          'firstOrder', 合作环节.first_order
+        ),
         'staff', COALESCE(
           成员.staff,
           CASE
@@ -10233,7 +14133,46 @@ function 渠道查询SQL(where: string): string {
       ) member_cert ON true
       WHERE pm.partner_id = p.id AND pm.archived_at IS NULL
     ) 成员 ON true
+    LEFT JOIN LATERAL (
+      SELECT extra_json
+      FROM channel.partner_profiles
+      WHERE partner_id = p.id AND status_code = 'active'
+      ORDER BY id
+      LIMIT 1
+    ) 档案 ON true
+    LEFT JOIN LATERAL (
+      SELECT
+        COALESCE(
+          档案.extra_json->'cooperationSteps'->>'firstVisit',
+          p.extra_json->'cooperationSteps'->>'firstVisit',
+          'false'
+        ) = 'true' AS first_visit,
+        COALESCE(
+          档案.extra_json->'cooperationSteps'->>'training',
+          p.extra_json->'cooperationSteps'->>'training',
+          'false'
+        ) = 'true' AS training,
+        COALESCE(
+          档案.extra_json->'cooperationSteps'->>'customerOpen',
+          p.extra_json->'cooperationSteps'->>'customerOpen',
+          'false'
+        ) = 'true' AS customer_open,
+        EXISTS(
+          SELECT 1 FROM org.member_certifications cert
+          WHERE cert.partner_id = p.id AND cert.status_code = 'active'
+        ) AS certification,
+        EXISTS(
+          SELECT 1 FROM crm.registrations reg
+          WHERE reg.partner_id = p.id AND reg.status_code IN ('pending','approved','converted')
+        ) AS registration,
+        EXISTS(
+          SELECT 1 FROM crm.orders ord
+          WHERE ord.partner_id = p.id
+            AND ord.status_code IN ('confirmed','primary_confirmed','processing','shipped','completed')
+        ) AS first_order
+    ) 合作环节 ON true
     WHERE ${where}
+      AND p.deleted_at IS NULL
   `;
 }
 
@@ -10605,19 +14544,29 @@ function 审核查询SQL(where: string): string {
     SELECT * FROM (
       SELECT
         COALESCE(a.target_id::text, a.id::text) AS "id",
-        COALESCE(r.registration_no, o.order_no, a.v2_source_id, a.id::text) AS "编号",
+        COALESCE(r.registration_no, o.order_no, oo.opportunity_no, a.v2_source_id, a.id::text) AS "编号",
         CASE
+          WHEN a.approval_type_code = 'business_deletion' AND a.target_type = 'customer' THEN '客户删除'
+          WHEN a.approval_type_code = 'business_deletion' AND a.target_type = 'opportunity' THEN '商机删除'
+          WHEN a.approval_type_code = 'business_deletion' AND a.target_type = 'order' THEN '订单删除'
+          WHEN a.approval_type_code = 'business_deletion' AND a.target_type = 'partner' THEN '渠道商删除'
+          WHEN a.approval_type_code = 'lead_claim' THEN '线索认领'
+          WHEN a.approval_type_code = 'opportunity_creation' THEN '商机报备'
           WHEN a.target_type = 'registration' THEN '客户报备'
           WHEN a.target_type = 'partner' THEN '渠道商审核'
           WHEN a.target_type = 'order' THEN '订单审批'
           WHEN a.target_type = 'order_revision' THEN '订单回退修改'
           ELSE '审核任务'
         END AS "类型",
-        COALESCE(c.customer_name, oc.customer_name, target_partner.partner_name, a.extra_json->>'targetName', a.target_type) AS "标题",
-        COALESCE(c.customer_name, oc.customer_name, a.extra_json->>'customerName', '') AS "客户名称",
-        COALESCE(target_partner.partner_name, p.partner_name, op.partner_name, a.extra_json->>'targetPartnerName') AS "渠道名称",
+        CASE
+          WHEN a.target_type = 'opportunity'
+          THEN COALESCE(oo.extra_json->>'name', oo.opportunity_no, a.extra_json->>'targetName', '商机')
+          ELSE COALESCE(c.customer_name, oc.customer_name, ocust.customer_name, target_partner.partner_name, a.extra_json->>'targetName', a.target_type)
+        END AS "标题",
+        COALESCE(c.customer_name, oc.customer_name, ocust.customer_name, a.extra_json->>'customerName', '') AS "客户名称",
+        COALESCE(target_partner.partner_name, p.partner_name, op.partner_name, oop.partner_name, a.extra_json->>'targetPartnerName') AS "渠道名称",
         COALESCE(u.display_name, a.extra_json->>'createdBy') AS "负责人",
-        COALESCE(target_region.region_name, reg.region_name, oreg.region_name, preg.region_name, a.extra_json->>'region', '') AS "区域",
+        COALESCE(target_region.region_name, reg.region_name, oreg.region_name, preg.region_name, ooreg.region_name, a.extra_json->>'region', '') AS "区域",
         a.status_code AS "状态",
         CASE a.status_code
           WHEN 'approved' THEN '已通过'
@@ -10627,20 +14576,25 @@ function 审核查询SQL(where: string): string {
           ELSE '待审核'
         END AS "状态名称",
         CASE
+          WHEN a.approval_type_code = 'business_deletion' THEN 0::numeric
           WHEN a.target_type = 'order_revision'
           THEN COALESCE(NULLIF(a.extra_json->>'newAmount', '')::numeric, o.total_amount, 0::numeric)
+          WHEN a.target_type = 'opportunity'
+          THEN COALESCE(oo.expected_amount, 0::numeric)
           ELSE COALESCE(o.total_amount, 0::numeric)
         END AS "金额",
         a.created_at AS "创建时间",
         a.updated_at AS "更新时间",
         a.extra_json || jsonb_build_object(
           'approvalId', a.id::text,
+          'approvalTypeCode', a.approval_type_code,
           'targetType', a.target_type,
           'targetId', COALESCE(a.target_id::text, ''),
           -- 审批业务编号优先取订单/报备当前正式编号，历史迁移字段只做兜底。
           'targetNo', COALESCE(
             r.registration_no,
             o.order_no,
+            oo.opportunity_no,
             target_partner.partner_code,
             a.extra_json->>'targetNo',
             a.target_id::text,
@@ -10648,42 +14602,59 @@ function 审核查询SQL(where: string): string {
           ),
           'step', COALESCE(a.extra_json->>'step', ''),
           'stepName', COALESCE(a.extra_json->>'stepName', ''),
+          'assigneeUserId', COALESCE(a.assignee_user_id::text, ''),
+          'assigneeName', COALESCE(assignee.display_name, ''),
           'industry', COALESCE(r.extra_json->>'industry', a.extra_json->>'industry', ''),
           'contact', COALESCE(r.extra_json->>'contact', a.extra_json->>'contact', ''),
           'phone', COALESCE(r.extra_json->>'phone', a.extra_json->>'phone', ''),
           'orderStatus', COALESCE(o.status_code, a.extra_json->>'orderStatus', ''),
+          'deleteReason', COALESCE(a.extra_json->>'deleteReason', ''),
+          'originalStatus', COALESCE(a.extra_json->>'originalStatus', ''),
+          'originalStatusName', COALESCE(a.extra_json->>'originalStatusName', ''),
+          'applicantName', COALESCE(a.extra_json->>'applicantName', ''),
           'amount', CASE
+            WHEN a.approval_type_code = 'business_deletion' THEN 0::numeric
             WHEN a.target_type = 'order_revision'
             THEN COALESCE(NULLIF(a.extra_json->>'newAmount', '')::numeric, o.total_amount, 0::numeric)
+            WHEN a.target_type = 'opportunity'
+            THEN COALESCE(oo.expected_amount, 0::numeric)
             ELSE COALESCE(o.total_amount, 0::numeric)
           END,
           'total', CASE
+            WHEN a.approval_type_code = 'business_deletion' THEN 0::numeric
             WHEN a.target_type = 'order_revision'
             THEN COALESCE(NULLIF(a.extra_json->>'newAmount', '')::numeric, o.total_amount, 0::numeric)
+            WHEN a.target_type = 'opportunity'
+            THEN COALESCE(oo.expected_amount, 0::numeric)
             ELSE COALESCE(o.total_amount, 0::numeric)
           END,
-          'partnerUuid', COALESCE(target_partner.id::text, r.partner_id::text, o.partner_id::text, a.applicant_partner_id::text, ''),
-          'partnerId', COALESCE(target_partner.v2_source_id, target_partner.partner_code, p.v2_source_id, p.partner_code, op.v2_source_id, op.partner_code, r.partner_id::text, o.partner_id::text, a.applicant_partner_id::text, ''),
-          'assignedPartnerId', COALESCE(target_partner.v2_source_id, target_partner.partner_code, p.v2_source_id, p.partner_code, op.v2_source_id, op.partner_code, r.partner_id::text, o.partner_id::text, a.applicant_partner_id::text, ''),
-          'ownerUserUuid', COALESCE(r.owner_user_id::text, o.owner_user_id::text, a.applicant_user_id::text, ''),
-          'assignedStaffId', COALESCE(u.v2_source_id, u.username::text, r.owner_user_id::text, o.owner_user_id::text, a.applicant_user_id::text, ''),
-          'assignedStaffUserId', COALESCE(u.v2_source_id, u.username::text, r.owner_user_id::text, o.owner_user_id::text, a.applicant_user_id::text, ''),
-          'regionId', COALESCE(target_partner.region_id::text, r.region_id::text, op.region_id::text, p.region_id::text, a.extra_json->>'regionId', ''),
-          'region', COALESCE(target_region.region_name, reg.region_name, oreg.region_name, preg.region_name, a.extra_json->>'region', ''),
+          'partnerUuid', COALESCE(target_partner.id::text, r.partner_id::text, o.partner_id::text, oo.partner_id::text, a.applicant_partner_id::text, ''),
+          'partnerId', COALESCE(target_partner.v2_source_id, target_partner.partner_code, p.v2_source_id, p.partner_code, op.v2_source_id, op.partner_code, oop.v2_source_id, oop.partner_code, r.partner_id::text, o.partner_id::text, oo.partner_id::text, a.applicant_partner_id::text, ''),
+          'assignedPartnerId', COALESCE(target_partner.v2_source_id, target_partner.partner_code, p.v2_source_id, p.partner_code, op.v2_source_id, op.partner_code, oop.v2_source_id, oop.partner_code, r.partner_id::text, o.partner_id::text, oo.partner_id::text, a.applicant_partner_id::text, ''),
+          'ownerUserUuid', COALESCE(r.owner_user_id::text, o.owner_user_id::text, oo.owner_user_id::text, a.applicant_user_id::text, ''),
+          'assignedStaffId', COALESCE(u.v2_source_id, u.username::text, r.owner_user_id::text, o.owner_user_id::text, oo.owner_user_id::text, a.applicant_user_id::text, ''),
+          'assignedStaffUserId', COALESCE(u.v2_source_id, u.username::text, r.owner_user_id::text, o.owner_user_id::text, oo.owner_user_id::text, a.applicant_user_id::text, ''),
+          'regionId', COALESCE(target_partner.region_id::text, r.region_id::text, op.region_id::text, p.region_id::text, oo.region_id::text, a.extra_json->>'regionId', ''),
+          'region', COALESCE(target_region.region_name, reg.region_name, oreg.region_name, preg.region_name, ooreg.region_name, a.extra_json->>'region', ''),
           -- 审批主记录会按目标对象复用并覆盖当前说明，历史驳回意见必须从事件表补齐。
           'approvalHistory', COALESCE(approval_history.events, '[]'::jsonb)
         ) AS "原始数据"
       FROM ops.approvals a
-      LEFT JOIN crm.registrations r ON a.target_type = 'registration' AND r.id = a.target_id
+      LEFT JOIN crm.registrations r ON a.target_type IN ('registration', 'customer') AND r.id = a.target_id
       LEFT JOIN crm.customers c ON c.id = r.customer_id
       LEFT JOIN crm.orders o ON a.target_type IN ('order', 'order_revision') AND o.id = a.target_id
       LEFT JOIN crm.customers oc ON oc.id = o.customer_id
+      LEFT JOIN crm.opportunities oo ON a.target_type = 'opportunity' AND oo.id = a.target_id
+      LEFT JOIN crm.customers ocust ON ocust.id = oo.customer_id
       LEFT JOIN iam.users u ON u.id = a.applicant_user_id
+      LEFT JOIN iam.users assignee ON assignee.id = a.assignee_user_id
       LEFT JOIN channel.partners p ON p.id = COALESCE(r.partner_id, a.applicant_partner_id)
       LEFT JOIN channel.partners op ON op.id = o.partner_id
+      LEFT JOIN channel.partners oop ON oop.id = oo.partner_id
       LEFT JOIN channel.partners target_partner ON a.target_type = 'partner' AND target_partner.id = a.target_id
       LEFT JOIN org.regions reg ON reg.id = r.region_id
       LEFT JOIN org.regions oreg ON oreg.id = op.region_id
+      LEFT JOIN org.regions ooreg ON ooreg.id = oo.region_id
       LEFT JOIN org.regions preg ON preg.id = p.region_id
       LEFT JOIN org.regions target_region ON target_region.id = target_partner.region_id
       LEFT JOIN LATERAL (
@@ -10707,9 +14678,15 @@ function 审核查询SQL(where: string): string {
         WHERE e.approval_id = a.id
       ) approval_history ON true
       WHERE NOT (
-        a.status_code = 'pending'
+        a.approval_type_code <> 'business_deletion'
+        AND a.status_code = 'pending'
         AND (
           (a.target_type = 'registration' AND (r.id IS NULL OR r.status_code <> 'pending'))
+          OR (
+            a.target_type = 'opportunity'
+            AND a.approval_type_code = 'opportunity_creation'
+            AND (oo.id IS NULL OR oo.approval_status_code <> 'pending')
+          )
           OR (
             a.target_type IN ('order', 'order_revision')
             AND (
@@ -10778,6 +14755,8 @@ function 审核查询SQL(where: string): string {
       LEFT JOIN iam.users u ON u.id = r.owner_user_id
       LEFT JOIN org.regions reg ON reg.id = r.region_id
       WHERE r.status_code = 'pending'
+        AND r.deleted_at IS NULL
+        AND c.deleted_at IS NULL
         AND NOT EXISTS (
           SELECT 1 FROM ops.approvals a
           WHERE a.target_type = 'registration' AND a.target_id = r.id
@@ -11093,6 +15072,8 @@ async function 写入订单审批待办(
     total_amount: string | number;
     owner_user_id: string | null;
     partner_id: string | null;
+    assigned_region_manager_user_id: string | null;
+    assigned_region_manager_name: string | null;
     extra_json: Record<string, unknown> | null;
   }>(
     `
@@ -11107,11 +15088,14 @@ async function 写入订单审批待办(
       o.total_amount,
       o.owner_user_id::text AS owner_user_id,
       o.partner_id::text AS partner_id,
+      o.assigned_region_manager_user_id::text AS assigned_region_manager_user_id,
+      assigned_manager.display_name AS assigned_region_manager_name,
       o.extra_json
     FROM crm.orders o
     LEFT JOIN crm.customers c ON c.id = o.customer_id
     LEFT JOIN channel.partners p ON p.id = o.partner_id
     LEFT JOIN org.regions reg ON reg.id = p.region_id
+    LEFT JOIN iam.users assigned_manager ON assigned_manager.id = o.assigned_region_manager_user_id
     WHERE o.id::text = $1
     LIMIT 1
     `,
@@ -11119,15 +15103,18 @@ async function 写入订单审批待办(
   );
   const row = 快照.rows[0];
   if (!row) return;
+  const 责任人编号 =
+    参数.步骤 === "region_confirm" ? row.assigned_region_manager_user_id || null : null;
   const result = await client.query<{ id: string }>(
     `
     INSERT INTO ops.approvals (
       v2_source_id, approval_type_code, target_type, target_id, applicant_user_id,
-      applicant_partner_id, status_code, created_at, updated_at, extra_json
+      applicant_partner_id, assignee_user_id, status_code, created_at, updated_at, extra_json
     )
-    VALUES ($1, 'order', 'order', $2::uuid, $3::uuid, $4::uuid, 'pending', now(), now(), $5::jsonb)
+    VALUES ($1, 'order', 'order', $2::uuid, $3::uuid, $4::uuid, $5::uuid, 'pending', now(), now(), $6::jsonb)
     ON CONFLICT (v2_source_id) DO UPDATE
     SET status_code = 'pending',
+        assignee_user_id = EXCLUDED.assignee_user_id,
         updated_at = now(),
         extra_json = ops.approvals.extra_json || EXCLUDED.extra_json
     RETURNING id::text AS id
@@ -11137,6 +15124,7 @@ async function 写入订单审批待办(
       row.id,
       row.owner_user_id,
       row.partner_id,
+      责任人编号,
       JSON.stringify({
         status: "pending",
         type: "order",
@@ -11153,6 +15141,8 @@ async function 写入订单审批待办(
         orderStatus: row.status_code,
         createdBy: 参数.用户?.displayName || "阶段9测试账号",
         reason: 参数.原因,
+        assigneeUserId: 责任人编号 || "",
+        assigneeName: row.assigned_region_manager_name || "",
       }),
     ],
   );
@@ -11171,6 +15161,25 @@ async function 写入订单审批待办(
       }),
     ],
   );
+  if (责任人编号) {
+    await 写入审计日志(client, {
+      用户: 参数.用户,
+      模块: "orders",
+      动作: "order.approval.assignee",
+      对象类型: "order",
+      对象编号: row.id,
+      对象名称: row.order_no || row.id,
+      结果: "success",
+      说明: `订单审批待办已定向到区管销售「${row.assigned_region_manager_name || 责任人编号}」。`,
+      变更后: {
+        approvalId,
+        step: 参数.步骤,
+        assigneeUserId: 责任人编号,
+        assigneeName: row.assigned_region_manager_name || "",
+        reason: 参数.原因,
+      },
+    });
+  }
 }
 
 async function 同步订单审批状态(
@@ -11391,9 +15400,14 @@ async function 同步订单审批链路(
       原因,
       用户: 参数.用户,
     });
-    await 写入订单发件箱事件(client, 参数.订单编号, "crm.order.confirmed", {
-      status: "confirmed",
-    });
+    await 写入订单发件箱事件(
+      client,
+      参数.订单编号,
+      "crm.order.confirmed",
+      { status: "confirmed" },
+      参数.用户,
+      "订单确认审批通过",
+    );
     const 收益上下文 = await client.query<{
       quote_id: string;
       quote_row_version: number;
@@ -11476,12 +15490,157 @@ async function 写入订单状态历史(
   );
 }
 
+const 订单成交状态集合 = new Set(["confirmed", "processing", "shipped", "completed"]);
+const 订单退回状态集合 = new Set([
+  "cancelled",
+  "returned_to_region",
+  "returned_to_primary",
+  "returned_to_secondary",
+]);
+
+/** 订单状态联动商机的唯一规则，供运行时同步和单元测试共同使用。 */
+export function 计算订单联动商机目标阶段(
+  当前商机阶段: string,
+  订单新状态: string,
+): "won" | "negotiation" | null {
+  if (订单成交状态集合.has(订单新状态)) return "won";
+  if (订单退回状态集合.has(订单新状态) && 当前商机阶段 === "won") return "negotiation";
+  return null;
+}
+
+/**
+ * 订单状态是成交事实，商机阶段跟随订单同步，避免两套数据各算各的。
+ * 成交：商机推进为成单；取消/退回：仅将已成单商机回退为谈判，未成交商机保持原阶段。
+ */
+async function 同步订单关联商机阶段(
+  client: PoolClient,
+  参数: {
+    订单编号: string;
+    订单新状态: string;
+    用户: 当前业务用户 | null;
+    原因: string;
+  },
+): Promise<void> {
+  const 结果 = await client.query<{
+    id: string;
+    opportunity_no: string | null;
+    stage_code: string;
+    raw_stage_name: string | null;
+    status_code: string;
+  }>(
+    `
+    SELECT
+      o.id::text AS id,
+      COALESCE(o.opportunity_no, o.v2_source_id, o.id::text) AS opportunity_no,
+      o.stage_code,
+      o.raw_stage_name,
+      o.status_code
+    FROM crm.orders ord
+    JOIN crm.quotes q ON q.id = ord.quote_id
+    JOIN crm.opportunities o ON o.id = q.opportunity_id
+    WHERE ord.id::text = $1
+      AND o.deleted_at IS NULL
+    LIMIT 1
+    `,
+    [参数.订单编号],
+  );
+  const 商机 = 结果.rows[0];
+  if (!商机) return;
+  const 目标阶段 = 计算订单联动商机目标阶段(商机.stage_code, 参数.订单新状态);
+  if (!目标阶段) return;
+  if (商机.stage_code === 目标阶段) return;
+  const 新阶段名称 = 目标阶段 === "won" ? "成单" : "谈判";
+  const 新业务状态 = 目标阶段 === "won" ? "won" : "active";
+  const 操作人编号 = await 查询操作人编号(client, 参数.用户);
+  await client.query(
+    `
+    UPDATE crm.opportunities
+    SET stage_code = $2::text,
+        raw_stage_name = $3::text,
+        status_code = $4::text,
+        extra_json = extra_json || jsonb_build_object(
+          'stage', $2::text,
+          'stageCode', $2::text,
+          'stageName', $3::text,
+          'rawStageName', $3::text,
+          'status', $4::text
+        ),
+        updated_at = now(),
+        row_version = row_version + 1
+    WHERE id = $1::uuid
+    `,
+    [商机.id, 目标阶段, 新阶段名称, 新业务状态],
+  );
+  await client.query(
+    `
+    INSERT INTO crm.opportunity_stage_history (
+      opportunity_id, from_stage_code, to_stage_code, raw_stage_name, actor_user_id
+    )
+    VALUES ($1::uuid, $2, $3, $4, $5::uuid)
+    `,
+    [商机.id, 商机.stage_code, 目标阶段, 新阶段名称, 操作人编号],
+  );
+  const 原因补充 = 参数.原因 ? `订单原因：${参数.原因}` : "";
+  const 说明 =
+    目标阶段 === "won"
+      ? `订单成交，自动将商机阶段由「${商机.raw_stage_name || 商机.stage_code}」推进为「成单」。${原因补充}`
+      : `订单取消或退回，自动将商机阶段由「${商机.raw_stage_name || 商机.stage_code}」回退为「谈判」。${原因补充}`;
+  await 写入审计日志(client, {
+    用户: 参数.用户,
+    模块: "opportunities",
+    动作: 目标阶段 === "won" ? "opportunity.stage.auto_won" : "opportunity.stage.auto_negotiation",
+    对象类型: "opportunity",
+    对象编号: 商机.id,
+    对象名称: 商机.opportunity_no || 商机.id,
+    结果: "success",
+    说明,
+    变更前: {
+      stage: 商机.stage_code,
+      rawStageName: 商机.raw_stage_name,
+      status: 商机.status_code,
+    },
+    变更后: {
+      stage: 目标阶段,
+      rawStageName: 新阶段名称,
+      status: 新业务状态,
+    },
+    附加: { source: "order_status_sync", orderId: 参数.订单编号 },
+  });
+  await 写入商机Webhook事件(client, {
+    eventType: "crm.opportunity.stage.changed",
+    opportunityId: 商机.id,
+    user: 参数.用户,
+    changeReason: 说明,
+    changedFields: ["stage"],
+  });
+  if (目标阶段 === "won") {
+    await 写入商机Webhook事件(client, {
+      eventType: "crm.opportunity.won",
+      opportunityId: 商机.id,
+      user: 参数.用户,
+      changeReason: 说明,
+    });
+  }
+}
+
 async function 写入订单发件箱事件(
   client: PoolClient,
   订单编号: string,
   事件类型: string,
   载荷: Record<string, unknown>,
+  用户: 当前业务用户 | null = null,
+  变更原因 = "",
 ): Promise<void> {
+  if (事件类型 === "crm.order.confirmed" || 事件类型 === "crm.order.status.changed") {
+    await 写入订单Webhook事件(client, {
+      orderId: 订单编号,
+      eventType: 事件类型,
+      user: 用户,
+      changeReason: 变更原因,
+      internalPayload: 载荷,
+    });
+    return;
+  }
   await client.query(
     `
     INSERT INTO ops.outbox_events (
@@ -11719,7 +15878,18 @@ async function 写入报备发件箱事件(
   事件类型:
     "crm.registration.approved" | "crm.registration.rejected" | "crm.registration.approval.pending",
   载荷: Record<string, unknown>,
+  用户: 当前业务用户 | null = null,
+  变更原因 = "",
 ): Promise<void> {
+  if (事件类型 === "crm.registration.approved") {
+    await 追加报备Webhook快照(client, {
+      registrationId: 报备编号,
+      user: 用户,
+      changeReason: 变更原因,
+      internalPayload: { registrationId: 报备编号, ...载荷 },
+    });
+    return;
+  }
   await client.query(
     `
     INSERT INTO ops.outbox_events (
@@ -11783,9 +15953,12 @@ async function 校验维保产品订单关联(
     SELECT id::text AS id, order_no, v2_source_id, customer_id::text AS customer_id,
       status_code, business_type_code
     FROM crm.orders
-    WHERE id::text = ANY($1::text[])
-       OR order_no = ANY($1::text[])
-       OR v2_source_id = ANY($1::text[])
+    WHERE deleted_at IS NULL
+      AND (
+        id::text = ANY($1::text[])
+        OR order_no = ANY($1::text[])
+        OR v2_source_id = ANY($1::text[])
+      )
     `,
     [标识列表],
   );
@@ -11931,27 +16104,19 @@ function 校验维保报价明细(
   }
 }
 
+/**
+ * 产品报价允许普通软件、硬件与维保服务组合，不再拒绝 CAT-MAINTENANCE 明细。
+ * 维保报价的排他规则仍由校验维保报价明细()负责，避免维保商机混入普通产品或硬件。
+ */
 function 校验产品报价明细(
-  明细: Array<{
+  _明细: Array<{
     item_name?: string;
     名称?: string;
     category_code?: string | null;
     categoryCode?: string | null;
   }>,
 ): void {
-  const 维保项 = 明细.filter(
-    (项) => String(项.category_code || 项.categoryCode || "") === "CAT-MAINTENANCE",
-  );
-  if (!维保项.length) return;
-  const 名称 = 维保项
-    .slice(0, 3)
-    .map((项) => String(项.item_name || 项.名称 || "未命名项"))
-    .join("、");
-  throw new 应用错误(
-    "V3_PRODUCT_QUOTE_MAINTENANCE_ITEM_INVALID",
-    `产品报价不能混入独立维保服务项，请单独创建维保报价，或移除：${名称}。`,
-    400,
-  );
+  void _明细;
 }
 
 function 读取关联产品订单标识(来源: Record<string, unknown>): string[] {
@@ -12191,12 +16356,15 @@ function 构建报价价格快照(试算: 报价试算结果, 隐藏价格: bool
       ruleEffectiveAt: 定价?.规则生效时间 || "",
     };
     if (隐藏价格) return 基础;
+    const 调价 = (项.extraJson?.priceAdjustment || null) as Record<string, unknown> | null;
     return {
       ...基础,
       standardUnitPrice: 定价?.标准单价 ?? 0,
       regionUnitPrice: 定价?.区域覆盖单价 ?? null,
       channelRatio: 定价?.渠道比例 ?? null,
       finalUnitPrice: 定价?.最终单价 ?? 项.单价,
+      adjustedUnitPrice: 调价 ? Number(调价.adjustedUnitPrice) || 项.单价 : null,
+      discountRate: 调价 ? Number(调价.discountRate) || 1 : 1,
       hitRules: 定价?.命中说明 || [],
     };
   });
@@ -12221,6 +16389,7 @@ function 构建报价价格快照(试算: 报价试算结果, 隐藏价格: bool
             secondary: 试算.渠道价格参考?.二级 ?? 0,
             final: 试算.total,
           },
+          ...(试算.价格调整 ? { priceAdjustment: 试算.价格调整 } : {}),
           hitRules: [
             ...new Set(
               试算.items.flatMap((项) => 项.定价明细?.命中说明 || []).map((说明) => 说明.trim()),
@@ -12260,9 +16429,9 @@ function 构建订单价格对比(原始数据: Record<string, unknown>): Record
   };
 }
 
-function 转换报价公开记录(记录: 阶段9记录): 阶段9记录 {
+function 转换报价公开记录(记录: 阶段9记录, 上下文: 业务用户上下文 | null = null): 阶段9记录 {
   const 类型 = 解析报价类型(记录.原始数据?.quoteTypeCode);
-  return 构建报价公开记录(记录, 类型);
+  return 构建报价公开记录(记录, 类型, { 是渠道用户: 是否渠道业务角色(上下文) });
 }
 
 function 转换订单公开记录(记录: 阶段9记录, 用户: 业务用户上下文 | null): 阶段9记录 {
@@ -12451,6 +16620,7 @@ async function 解析业务归属(
     regionId = await 查询区域编号(client, 读取文本(输入, ["region", "区域"], ""));
   }
   if (!regionId && 用户?.regionId) regionId = 用户.regionId;
+  regionId = await 规整启用区域编号(client, regionId);
 
   const owner = ownerUserId ? await 查询账号快照(client, ownerUserId) : null;
   const region = regionId ? await 查询区域快照(client, regionId) : null;
@@ -12461,6 +16631,497 @@ async function 解析业务归属(
     ownerUserName: owner?.name || 读取文本(输入, ["assignedStaffName", "ownerName"], ""),
     regionId: region?.id || regionId || null,
     regionName: region?.name || 读取文本(输入, ["region", "区域"], ""),
+  };
+}
+
+async function 查询渠道层级快照(
+  client: PoolClient,
+  编号: string,
+): Promise<{
+  id: string;
+  externalId: string;
+  name: string;
+  level: string;
+  regionId: string;
+  regionName: string;
+} | null> {
+  const result = await client.query<{
+    id: string;
+    external_id: string;
+    name: string;
+    level: string;
+    region_id: string | null;
+    region_name: string | null;
+  }>(
+    `
+    SELECT
+      p.id::text AS id,
+      COALESCE(p.v2_source_id, p.partner_code, p.id::text) AS external_id,
+      p.partner_name AS name,
+      COALESCE(NULLIF(NULLIF(p.partner_level_code, 'none'), ''), p.extra_json->>'partnerLevel', '') AS level,
+      p.region_id::text AS region_id,
+      reg.region_name
+    FROM channel.partners p
+    LEFT JOIN org.regions reg ON reg.id = p.region_id
+    WHERE p.status_code = 'active'
+      AND (
+        p.id::text = $1
+        OR p.v2_source_id = $1
+        OR p.partner_code = $1
+        OR p.extra_json->>'id' = $1
+      )
+    LIMIT 1
+    `,
+    [编号],
+  );
+  const row = result.rows[0];
+  return row
+    ? {
+        id: row.id,
+        externalId: row.external_id,
+        name: row.name,
+        level: row.level,
+        regionId: row.region_id || "",
+        regionName: row.region_name || "",
+      }
+    : null;
+}
+
+function 读取商机渠道层级编号(
+  输入: Record<string, unknown>,
+  层级: "primary" | "secondary",
+): string {
+  return 读取文本(
+    输入,
+    层级 === "primary"
+      ? [
+          "primaryPartnerId",
+          "一级渠道编号",
+          "一级分销商",
+          "parentPartnerId",
+          "assignedParentPartnerId",
+        ]
+      : ["secondaryPartnerId", "二级渠道编号", "二级分销商", "childPartnerId"],
+    "",
+  );
+}
+
+/**
+ * 商机归属统一解析：区管销售之外，渠道归属固定为“最多一个一级 + 一个二级”。
+ * 渠道账号不能修改归属；内部管理员可选择，但服务端必须校验层级、区域和一级二级关系。
+ */
+async function 解析商机归属(
+  client: PoolClient,
+  输入: Record<string, unknown>,
+  用户: 业务用户上下文 | null,
+  当前: {
+    partnerId: string | null;
+    ownerUserId: string | null;
+    regionId: string | null;
+    primaryPartnerId?: string | null;
+    deriveExistingPrimary?: boolean;
+  } = { partnerId: null, ownerUserId: null, regionId: null },
+): Promise<商机归属结果> {
+  const 显式提交一级渠道 = Object.prototype.hasOwnProperty.call(输入, "primaryPartnerId");
+  const 显式待定一级渠道 = 显式提交一级渠道 && !读取商机渠道层级编号(输入, "primary");
+  const 推导存量一级渠道 = 当前.deriveExistingPrimary !== false && !显式待定一级渠道;
+  const 当前区域编号 = await 规整启用区域编号(client, 当前.regionId);
+  const 当前渠道 = 当前.partnerId ? await 查询渠道层级快照(client, 当前.partnerId) : null;
+  let 当前一级编号 = 显式待定一级渠道 ? "" : 当前.primaryPartnerId || "";
+  let 当前二级编号 = "";
+  if (当前渠道?.level === "primary") {
+    if (推导存量一级渠道) 当前一级编号 = 当前一级编号 || 当前渠道.id;
+  } else if (当前渠道?.level === "secondary") {
+    当前二级编号 = 当前渠道.id;
+    if (!当前一级编号 && 推导存量一级渠道) {
+      当前一级编号 = (await 查询一级渠道关系(client, 当前渠道.id))?.id || "";
+    }
+  }
+
+  const 请求单渠道编号 = 读取文本(输入, ["partnerId", "assignedPartnerId", "渠道编号"], "");
+  const 请求一级编号 = 读取商机渠道层级编号(输入, "primary");
+  const 请求二级编号 = 读取商机渠道层级编号(输入, "secondary");
+  // 兼容 V2 只提交 assignedPartnerId 的改派方式；只有明确提交渠道才视为重新指派。
+  const 显式提交渠道 = Boolean(请求单渠道编号 || 请求一级编号 || 请求二级编号);
+
+  if (是否渠道业务角色(用户)) {
+    if (显式提交渠道) {
+      const 请求渠道 = await 查询渠道层级快照(
+        client,
+        请求二级编号 || 请求一级编号 || 请求单渠道编号,
+      );
+      if (!请求渠道 || 请求渠道.id !== 当前.partnerId) {
+        throw new 应用错误(
+          "V3_OPPORTUNITY_PARTNER_ASSIGNMENT_FORBIDDEN",
+          "渠道账号不能调整商机的渠道归属，请联系区管销售处理。",
+          403,
+        );
+      }
+    }
+    const 归属 = await 解析业务归属(
+      client,
+      { ...输入, ...(当前.partnerId ? { partnerId: 当前.partnerId } : {}) },
+      用户,
+      { ...当前, regionId: 当前区域编号 },
+    );
+    let 一级编号 = 显式待定一级渠道 ? "" : 当前一级编号;
+    let 二级编号 = 显式待定一级渠道 ? "" : 当前二级编号;
+    let 一级名称 = "";
+    let 二级名称 = "";
+    if (归属.partnerId && !显式待定一级渠道) {
+      const 渠道 = await 查询渠道层级快照(client, 归属.partnerId);
+      if (渠道?.level === "primary") {
+        一级编号 = 渠道.id;
+        一级名称 = 渠道.name;
+      } else if (渠道?.level === "secondary") {
+        二级编号 = 渠道.id;
+        二级名称 = 渠道.name;
+        一级编号 = 一级编号 || (await 查询一级渠道关系(client, 渠道.id))?.id || "";
+      }
+    }
+    const 一级 = 一级编号 ? await 查询渠道层级快照(client, 一级编号) : null;
+    return {
+      ...归属,
+      primaryPartnerId: 一级?.id || null,
+      primaryPartnerName: 一级名称 || 一级?.name || "",
+      secondaryPartnerId: 二级编号 || null,
+      secondaryPartnerName:
+        二级名称 || (二级编号 ? (await 查询渠道层级快照(client, 二级编号))?.name || "" : ""),
+    };
+  }
+
+  let 一级编号 = 显式待定一级渠道 ? "" : 当前一级编号;
+  let 二级编号 = 显式待定一级渠道 ? "" : 当前二级编号;
+  if (显式提交渠道) {
+    if (请求一级编号 || 请求二级编号) {
+      一级编号 = 请求一级编号
+        ? (await 查询渠道层级快照(client, 请求一级编号))?.id || ""
+        : 当前一级编号;
+      二级编号 = 请求二级编号 ? (await 查询渠道层级快照(client, 请求二级编号))?.id || "" : "";
+    } else {
+      const 请求渠道 = await 查询渠道层级快照(client, 请求单渠道编号);
+      if (!请求渠道) {
+        throw new 应用错误(
+          "V3_OPPORTUNITY_PARTNER_INVALID",
+          "所选渠道商不存在或已停用，请重新选择。",
+          400,
+        );
+      }
+      if (请求渠道.level === "primary") {
+        一级编号 = 请求渠道.id;
+        二级编号 = "";
+      } else if (请求渠道.level === "secondary") {
+        二级编号 = 请求渠道.id;
+        一级编号 = (await 查询一级渠道关系(client, 请求渠道.id))?.id || "";
+      } else {
+        throw new 应用错误(
+          "V3_OPPORTUNITY_PARTNER_LEVEL_INVALID",
+          "所选渠道商不是有效分销商，请重新选择。",
+          400,
+        );
+      }
+    }
+    if (请求二级编号 && !一级编号) {
+      throw new 应用错误(
+        "V3_OPPORTUNITY_PRIMARY_PARTNER_REQUIRED",
+        "选择二级渠道商时必须同时选择其所属一级渠道商。",
+        400,
+      );
+    }
+  }
+
+  const 一级 = 一级编号 ? await 查询渠道层级快照(client, 一级编号) : null;
+  const 二级 = 二级编号 ? await 查询渠道层级快照(client, 二级编号) : null;
+  if (一级编号 && !一级) {
+    throw new 应用错误(
+      "V3_OPPORTUNITY_PRIMARY_PARTNER_INVALID",
+      "所选一级渠道商不存在或已停用，请重新选择。",
+      400,
+    );
+  }
+  if (二级编号 && !二级) {
+    throw new 应用错误(
+      "V3_OPPORTUNITY_SECONDARY_PARTNER_INVALID",
+      "所选二级渠道商不存在或已停用，请重新选择。",
+      400,
+    );
+  }
+  if (一级 && 一级.level !== "primary") {
+    throw new 应用错误(
+      "V3_OPPORTUNITY_PRIMARY_PARTNER_LEVEL_INVALID",
+      "所选一级渠道商不是一级分销商，请重新选择。",
+      400,
+    );
+  }
+  if (二级 && 二级.level !== "secondary") {
+    throw new 应用错误(
+      "V3_OPPORTUNITY_SECONDARY_PARTNER_LEVEL_INVALID",
+      "所选二级渠道商不是二级分销商，请重新选择。",
+      400,
+    );
+  }
+  if (一级 && 二级) {
+    const 关系 = await 查询一级渠道关系(client, 二级.id, 一级.id);
+    if (!关系) {
+      throw new 应用错误(
+        "V3_OPPORTUNITY_PARTNER_RELATION_INVALID",
+        "所选二级渠道商不属于该一级渠道商，请重新选择。",
+        400,
+      );
+    }
+  }
+
+  const 区域编号原始 = 当前区域编号 || 一级?.regionId || 二级?.regionId || 用户?.regionId || "";
+  const 区域编号 = (await 规整启用区域编号(client, 区域编号原始)) || "";
+  for (const 渠道 of [一级, 二级]) {
+    const 渠道区域编号 = await 规整启用区域编号(client, 渠道?.regionId || null);
+    if (渠道区域编号 && 区域编号 && 渠道区域编号 !== 区域编号) {
+      throw new 应用错误(
+        "V3_OPPORTUNITY_PARTNER_REGION_MISMATCH",
+        "一级渠道、二级渠道与商机必须属于同一区域。",
+        400,
+      );
+    }
+  }
+  if (显式提交渠道 && !一级 && 二级) {
+    throw new 应用错误(
+      "V3_OPPORTUNITY_PRIMARY_PARTNER_REQUIRED",
+      "选择二级渠道商时必须同时选择其所属一级渠道商。",
+      400,
+    );
+  }
+
+  const 最终渠道编号 = 二级?.id || 一级?.id || 当前.partnerId;
+  const 归属 = await 解析业务归属(client, { ...输入, partnerId: 最终渠道编号 || "" }, 用户, {
+    partnerId: 最终渠道编号,
+    ownerUserId: 当前.ownerUserId,
+    regionId: 区域编号 || null,
+  });
+  const 请求员工 = 读取文本(
+    输入,
+    ["ownerUserId", "assignedStaffId", "assignedStaffUserId", "跟进员工编号"],
+    "",
+  );
+  if (
+    最终渠道编号 &&
+    当前.partnerId &&
+    最终渠道编号 !== 当前.partnerId &&
+    当前.ownerUserId &&
+    归属.ownerUserId === 当前.ownerUserId &&
+    !请求员工
+  ) {
+    throw new 应用错误(
+      "V3_OPPORTUNITY_OWNER_REQUIRED",
+      "渠道归属已变更，请重新选择新渠道下的跟进员工。",
+      400,
+    );
+  }
+  return {
+    ...归属,
+    primaryPartnerId: 一级?.id || null,
+    primaryPartnerName: 一级?.name || "",
+    secondaryPartnerId: 二级?.id || null,
+    secondaryPartnerName: 二级?.name || "",
+  };
+}
+
+function 读取区管销售编号(输入: Record<string, unknown>): string {
+  return 读取文本(
+    输入,
+    ["assignedRegionManagerUserId", "regionManagerUserId", "区管销售", "区管负责人"],
+    "",
+  );
+}
+
+async function 校验渠道商机维护范围(
+  client: PoolClient,
+  用户: 业务用户上下文,
+  渠道编号: string | null,
+): Promise<void> {
+  if (!渠道编号 || !用户.partnerIds.length) {
+    throw new 应用错误(
+      "V3_OPPORTUNITY_PARTNER_SCOPE_FORBIDDEN",
+      "只能维护本渠道或其下属有效渠道的商机。",
+      403,
+    );
+  }
+  const result = await client.query<{ allowed: boolean }>(
+    `
+    SELECT EXISTS (
+      SELECT 1
+      FROM channel.partners p
+      WHERE p.id = $1::uuid
+        AND p.status_code = 'active'
+        AND (
+          p.id = ANY($2::uuid[])
+          OR EXISTS (
+            SELECT 1
+            FROM channel.partner_relations relation
+            WHERE relation.relation_code = 'primary_secondary'
+              AND relation.ended_at IS NULL
+              AND relation.parent_partner_id = ANY($2::uuid[])
+              AND relation.child_partner_id = p.id
+          )
+        )
+    ) AS allowed
+    `,
+    [渠道编号, 用户.partnerIds],
+  );
+  if (!result.rows[0]?.allowed) {
+    throw new 应用错误(
+      "V3_OPPORTUNITY_PARTNER_SCOPE_FORBIDDEN",
+      "只能维护本渠道或其下属有效渠道的商机。",
+      403,
+    );
+  }
+}
+
+async function 校验渠道商机受控字段(
+  client: PoolClient,
+  输入: Record<string, unknown>,
+  row: {
+    partner_id: string | null;
+    primary_partner_id: string | null;
+    partner_level_code: string | null;
+    owner_user_id: string | null;
+  },
+): Promise<void> {
+  const 渠道字段: Array<{
+    键列表: string[];
+    名称: string;
+    当前编号: string;
+  }> = [
+    {
+      键列表: ["partnerId", "assignedPartnerId", "渠道编号"],
+      名称: "渠道归属",
+      当前编号: row.partner_id || "",
+    },
+    {
+      键列表: [
+        "primaryPartnerId",
+        "一级渠道编号",
+        "一级分销商",
+        "parentPartnerId",
+        "assignedParentPartnerId",
+      ],
+      名称: "一级渠道商",
+      当前编号: row.primary_partner_id || "",
+    },
+    {
+      键列表: ["secondaryPartnerId", "二级渠道编号", "二级分销商", "childPartnerId"],
+      名称: "二级渠道商",
+      当前编号: row.partner_level_code === "secondary" ? row.partner_id || "" : "",
+    },
+  ];
+  for (const 字段 of 渠道字段) {
+    const 命中键 = 字段.键列表.find((键) => Object.prototype.hasOwnProperty.call(输入, 键));
+    if (!命中键) continue;
+    const 提交值 = 读取文本(输入, [命中键], "");
+    if (!提交值) continue;
+    const 渠道 = await 查询渠道层级快照(client, 提交值);
+    if (渠道?.id === 字段.当前编号) continue;
+    throw new 应用错误(
+      "V3_OPPORTUNITY_CHANNEL_ASSIGNMENT_FORBIDDEN",
+      `渠道账号不能调整商机的${字段.名称}，只能维护本商机的区管销售。`,
+      403,
+    );
+  }
+
+  const 员工键 = ["ownerUserId", "assignedStaffId", "assignedStaffUserId", "跟进员工编号"].find(
+    (键) => Object.prototype.hasOwnProperty.call(输入, 键),
+  );
+  if (!员工键) return;
+  const 提交员工 = 读取文本(输入, [员工键], "");
+  if (!提交员工) return;
+  const 员工编号 = await 查询账号编号(client, 提交员工);
+  if (员工编号 && 员工编号 === (row.owner_user_id || "")) return;
+  throw new 应用错误(
+    "V3_OPPORTUNITY_CHANNEL_ASSIGNMENT_FORBIDDEN",
+    "渠道账号不能调整商机的跟进员工，只能维护本商机的区管销售。",
+    403,
+  );
+}
+
+function 是否渠道业务角色(用户: 业务用户上下文 | null): boolean {
+  return Boolean(
+    用户 &&
+    (用户.roleCode === "partner_admin" ||
+      用户.roleCode === "staff" ||
+      用户.dataScopeCode === "partner"),
+  );
+}
+
+async function 校验区管销售账号(
+  client: PoolClient,
+  用户编号: string,
+  区域编号: string | null,
+): Promise<{
+  userId: string;
+  username: string;
+  displayName: string;
+  regionId: string;
+  regionName: string;
+}> {
+  const 有效用户编号 = String(用户编号 || "").trim();
+  const 有效区域编号 = (await 规整启用区域编号(client, 区域编号)) || null;
+  if (!有效用户编号) {
+    throw new 应用错误(
+      "V3_OPPORTUNITY_REGION_MANAGER_REQUIRED",
+      "请选择区管销售后再提交商机。",
+      400,
+    );
+  }
+  const result = await client.query<{
+    user_id: string;
+    username: string;
+    display_name: string | null;
+    region_id: string | null;
+    region_name: string | null;
+  }>(
+    `
+    SELECT u.id::text AS user_id, u.username::text AS username, u.display_name,
+      u.region_id::text AS region_id, reg.region_name
+    FROM iam.users u
+    JOIN iam.user_roles ur ON ur.user_id = u.id
+    JOIN iam.roles r ON r.id = ur.role_id AND r.status_code = 'active'
+    LEFT JOIN org.regions reg ON reg.id = u.region_id
+    WHERE u.status_code = 'active'
+      AND r.role_code = 'region_manager'
+      AND (u.id::text = $1 OR u.username::text = $1)
+      AND ($2::uuid IS NULL OR u.region_id = $2::uuid)
+      AND NOT EXISTS (
+        SELECT 1
+        FROM iam.user_roles super_role
+        JOIN iam.roles superadmin_role ON superadmin_role.id = super_role.role_id
+        WHERE super_role.user_id = u.id
+          AND superadmin_role.status_code = 'active'
+          AND superadmin_role.role_code = 'superadmin'
+      )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM channel.partner_members member
+        WHERE member.user_id = u.id
+          AND member.status_code = 'active'
+          AND member.ended_at IS NULL
+      )
+    LIMIT 1
+    `,
+    [有效用户编号, 有效区域编号],
+  );
+  const row = result.rows[0];
+  if (!row || !row.region_id) {
+    throw new 应用错误(
+      "V3_OPPORTUNITY_REGION_MANAGER_INVALID",
+      "所选区管销售不属于商机所属区域、未配置所属区域或账号已停用，请重新选择。",
+      400,
+    );
+  }
+  return {
+    userId: row.user_id,
+    username: row.username,
+    displayName: row.display_name || row.username,
+    regionId: row.region_id,
+    regionName: row.region_name || "",
   };
 }
 
@@ -12539,26 +17200,76 @@ function 校验订单质保日期(
   }
 }
 
+interface 客户写入结果 {
+  customerId: string;
+  created: boolean;
+  changedFields: string[];
+}
+
 async function 创建报备客户(
   client: PoolClient,
   客户名称: string,
   输入: Record<string, unknown>,
-): Promise<string> {
+  用户: 当前业务用户 | null,
+): Promise<客户写入结果> {
   const 信用代码 = 归一化统一社会信用代码(读取文本(输入, ["creditCode", "统一社会信用代码"], ""));
-  const result = await client.query<{ id: string }>(
+  const 新增结果 = await client.query<{ id: string }>(
     `
     INSERT INTO crm.customers (customer_name, normalized_name, credit_code, status_code, extra_json)
     VALUES ($1, $2, NULLIF($3, ''), 'active', $4::jsonb)
-    ON CONFLICT (normalized_name) WHERE status_code <> 'merged'
-    DO UPDATE SET
-      updated_at = now(),
-      credit_code = COALESCE(NULLIF(EXCLUDED.credit_code, ''), crm.customers.credit_code),
-      extra_json = crm.customers.extra_json || EXCLUDED.extra_json
+    ON CONFLICT (normalized_name) WHERE status_code <> 'merged' AND deleted_at IS NULL DO NOTHING
     RETURNING id::text AS id
     `,
     [客户名称, 归一化名称(客户名称), 信用代码, JSON.stringify(输入)],
   );
-  return 读取返回编号(result.rows[0]);
+  const 新增编号 = 新增结果.rows[0]?.id;
+  if (新增编号) {
+    await 写入客户Webhook事件(client, {
+      eventType: "crm.customer.created",
+      customerId: 新增编号,
+      user: 用户,
+      changeReason: "客户报备创建客户档案",
+    });
+    return { customerId: 新增编号, created: true, changedFields: [] };
+  }
+
+  const 已有结果 = await client.query<{ id: string }>(
+    `
+    SELECT id::text AS id
+    FROM crm.customers
+    WHERE normalized_name = $1 AND status_code <> 'merged' AND deleted_at IS NULL
+    LIMIT 1
+    FOR UPDATE
+    `,
+    [归一化名称(客户名称)],
+  );
+  const customerId = 已有结果.rows[0]?.id;
+  if (!customerId) {
+    throw new 应用错误("V3_CUSTOMER_WRITE_FAILED", "客户档案写入失败，请稍后重试。", 500);
+  }
+  const 变更前 = await 读取客户Webhook数据(client, customerId);
+  await client.query(
+    `
+    UPDATE crm.customers
+    SET updated_at = now(),
+        credit_code = COALESCE(NULLIF($2, ''), credit_code),
+        extra_json = extra_json || $3::jsonb
+    WHERE id = $1::uuid AND status_code <> 'merged' AND deleted_at IS NULL
+    `,
+    [customerId, 信用代码, JSON.stringify(输入)],
+  );
+  const 变更后 = await 读取客户Webhook数据(client, customerId);
+  const changedFields = 变更前 && 变更后 ? 比较客户Webhook变更字段(变更前, 变更后) : [];
+  if (changedFields.length) {
+    await 写入客户Webhook事件(client, {
+      eventType: "crm.customer.updated",
+      customerId,
+      user: 用户,
+      changeReason: "客户报备命中已有客户并补充档案",
+      changedFields,
+    });
+  }
+  return { customerId, created: false, changedFields };
 }
 
 async function 更新报备客户(
@@ -12566,8 +17277,10 @@ async function 更新报备客户(
   customerId: string,
   客户名称: string,
   输入: Record<string, unknown>,
-): Promise<string> {
+  用户: 当前业务用户 | null,
+): Promise<客户写入结果> {
   const 信用代码 = 归一化统一社会信用代码(读取文本(输入, ["creditCode", "统一社会信用代码"], ""));
+  const 变更前 = await 读取客户Webhook数据(client, customerId);
   const result = await client.query<{ id: string }>(
     `
     UPDATE crm.customers
@@ -12578,13 +17291,25 @@ async function 更新报备客户(
         extra_json = extra_json || $5::jsonb
     WHERE id = $1::uuid
       AND status_code <> 'merged'
+      AND deleted_at IS NULL
     RETURNING id::text AS id
     `,
     [customerId, 客户名称, 归一化名称(客户名称), 信用代码, JSON.stringify(输入)],
   );
   const id = result.rows[0]?.id;
   if (!id) throw new 应用错误("V3_STAGE9_NOT_FOUND", "客户档案不存在或已合并。", 404);
-  return id;
+  const 变更后 = await 读取客户Webhook数据(client, id);
+  const changedFields = 变更前 && 变更后 ? 比较客户Webhook变更字段(变更前, 变更后) : [];
+  if (changedFields.length) {
+    await 写入客户Webhook事件(client, {
+      eventType: "crm.customer.updated",
+      customerId: id,
+      user: 用户,
+      changeReason: "客户报备资料更新",
+      changedFields,
+    });
+  }
+  return { customerId: id, created: false, changedFields };
 }
 
 async function 查询客户报备冲突(
@@ -12613,11 +17338,12 @@ async function 查询客户报备冲突(
     LEFT JOIN LATERAL (
       SELECT r.registration_no, r.status_code
       FROM crm.registrations r
-      WHERE r.customer_id = c.id
+      WHERE r.customer_id = c.id AND r.deleted_at IS NULL
       ORDER BY r.created_at DESC, r.id DESC
       LIMIT 1
     ) latest ON true
     WHERE c.status_code <> 'merged'
+      AND c.deleted_at IS NULL
       AND ($3::uuid IS NULL OR c.id <> $3::uuid)
       AND (
         c.normalized_name = $1
@@ -12787,6 +17513,51 @@ function 校验报备商机输入(输入: Record<string, unknown>, 同时报备�
       400,
     );
   }
+  if (!读取区管销售编号(输入)) {
+    throw new 应用错误(
+      "V3_REGISTRATION_REGION_MANAGER_REQUIRED",
+      "同时报备商机时必须选择区管销售。",
+      400,
+    );
+  }
+}
+
+interface 来源线索快照 {
+  id: string;
+  leadNo: string;
+  leadName: string;
+  leadTypeCode: string;
+}
+
+/** 从报备或商机入参中解析来源线索，同时兼容线索 UUID 与业务编号。 */
+async function 解析来源线索(
+  client: PoolClient,
+  数据: Record<string, unknown>,
+): Promise<来源线索快照 | null> {
+  const 线索标识 = 读取文本(数据, ["leadId", "sourceLeadId", "leadNo", "来源线索"], "");
+  if (!线索标识) return null;
+  const result = await client.query<{
+    id: string;
+    lead_no: string | null;
+    lead_name: string;
+    lead_type_code: string;
+  }>(
+    `
+    SELECT lead.id::text AS id, lead.lead_no, lead.lead_name, lead.lead_type_code
+    FROM crm.leads lead
+    WHERE lead.id::text = $1 OR lead.lead_no = $1
+    LIMIT 1
+    `,
+    [线索标识],
+  );
+  const row = result.rows[0];
+  if (!row) return null;
+  return {
+    id: row.id,
+    leadNo: row.lead_no || row.id,
+    leadName: row.lead_name,
+    leadTypeCode: row.lead_type_code,
+  };
 }
 
 async function 自动创建报备商机(
@@ -12828,6 +17599,7 @@ async function 自动创建报备商机(
   if (!报备 || 报备.status_code !== "approved") return null;
   const 数据 = { ...报备.extra_json, ...(参数.报备数据 || {}) };
   if (!读取布尔(数据, ["hasOpportunity", "同时报备商机"], false)) return null;
+  const 来源线索 = await 解析来源线索(client, 数据);
   const 已转换编号 = 读取文本(报备.extra_json, ["convertedOpportunityId"], "");
   if (已转换编号) {
     const 已有 = await client.query<{ id: string }>(
@@ -12836,15 +17608,16 @@ async function 自动创建报备商机(
     );
     if (已有.rows[0]?.id) return 已有.rows[0].id;
   }
-  const 已有商机 = await client.query<{ id: string }>(
+  const 已有商机 = await client.query<{ id: string; source_lead_id: string | null }>(
     `
-    SELECT id::text AS id
+    SELECT id::text AS id, source_lead_id::text AS source_lead_id
     FROM crm.opportunities
     WHERE registration_id = $1::uuid
+       OR ($2::uuid IS NOT NULL AND source_lead_id = $2::uuid)
     ORDER BY created_at ASC, id ASC
     LIMIT 1
     `,
-    [报备.id],
+    [报备.id, 来源线索?.id || null],
   );
   if (已有商机.rows[0]?.id) {
     const opportunityId = 已有商机.rows[0].id;
@@ -12874,25 +17647,51 @@ async function 自动创建报备商机(
   const 客户编号 = 报备.customer_id || 参数.客户编号;
   const 渠道编号 = 报备.partner_id || 参数.渠道编号 || null;
   const 负责人编号 = 报备.owner_user_id || 参数.负责人编号 || null;
-  const 区域编号 = 报备.region_id || 参数.区域编号 || null;
+  let 区域编号 = 报备.region_id || 参数.区域编号 || null;
+  const 区管销售 = await 校验区管销售账号(client, 读取区管销售编号(数据), 区域编号);
+  if (!区域编号 && 区管销售.regionId) {
+    区域编号 = 区管销售.regionId;
+    await client.query(
+      `
+      UPDATE crm.registrations
+      SET region_id = $2::uuid, updated_at = now(), row_version = row_version + 1
+      WHERE id = $1::uuid AND region_id IS NULL
+      `,
+      [报备.id, 区域编号],
+    );
+  }
+  const 渠道 = 渠道编号 ? await 查询渠道层级快照(client, 渠道编号) : null;
+  const 一级渠道编号 =
+    渠道?.level === "secondary"
+      ? (await 查询一级渠道关系(client, 渠道.id))?.id || null
+      : 渠道?.level === "primary"
+        ? 渠道.id
+        : null;
   const 操作人编号 = await 查询操作人编号(client, 参数.用户);
   const 商机结果 = await client.query<{ id: string }>(
     `
     INSERT INTO crm.opportunities (
-      opportunity_no, customer_id, registration_id, partner_id, owner_user_id,
-      region_id, stage_code, raw_stage_name, status_code, expected_amount,
+      opportunity_no, customer_id, registration_id, source_lead_id, partner_id, owner_user_id,
+      region_id, assigned_region_manager_user_id, primary_partner_id,
+      stage_code, raw_stage_name, status_code, expected_amount,
       created_at, updated_at, extra_json
     )
-    VALUES ($1, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7, $7, 'active', $8, now(), now(), $9::jsonb)
+    VALUES (
+      $1, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::uuid, $7::uuid, $8::uuid,
+      $9::uuid, $10, $10, 'active', $11, now(), now(), $12::jsonb
+    )
     RETURNING id::text AS id
     `,
     [
       商机编号,
       客户编号,
       报备.id,
+      来源线索?.id || null,
       渠道编号,
       负责人编号,
       区域编号,
+      区管销售.userId,
+      一级渠道编号,
       阶段,
       金额,
       JSON.stringify({
@@ -12904,11 +17703,23 @@ async function 自动创建报备商机(
         customerName: 报备.customer_name,
         partnerId: 渠道编号 || "",
         assignedPartnerId: 渠道编号 || "",
+        assignedRegionManagerUserId: 区管销售.userId,
+        assignedRegionManagerName: 区管销售.displayName,
+        primaryPartnerId: 一级渠道编号 || "",
+        secondaryPartnerId: 渠道?.level === "secondary" ? 渠道.id : "",
+        secondaryPartnerName: 渠道?.level === "secondary" ? 渠道.name : "",
         ownerUserId: 负责人编号 || "",
         assignedStaffId: 负责人编号 || "",
         regionId: 区域编号 || "",
         region: 读取文本(数据, ["region", "区域"], ""),
         registrationId: 报备.id,
+        leadId: 来源线索?.id || 读取文本(数据, ["leadId", "sourceLeadId"], ""),
+        leadNo: 来源线索?.leadNo || 读取文本(数据, ["leadNo"], ""),
+        leadName: 来源线索?.leadName || 读取文本(数据, ["leadName"], ""),
+        leadTypeCode: 来源线索?.leadTypeCode || 读取文本(数据, ["leadTypeCode"], ""),
+        sourceLeadId: 来源线索?.id || "",
+        sourceLeadNo: 来源线索?.leadNo || "",
+        sourceLeadName: 来源线索?.leadName || "",
         stage: 阶段,
         source: 读取文本(数据, ["source", "客户来源", "商机来源"], ""),
         endpoints: 端点范围,
@@ -12920,6 +17731,12 @@ async function 自动创建报备商机(
     ],
   );
   const 商机编号结果 = 读取返回编号(商机结果.rows[0]);
+  await 写入商机Webhook事件(client, {
+    eventType: "crm.opportunity.created",
+    opportunityId: 商机编号结果,
+    user: 参数.用户,
+    changeReason: "客户报备审批通过后自动创建商机",
+  });
   await client.query(
     `
     UPDATE crm.registrations
@@ -12945,9 +17762,51 @@ async function 自动创建报备商机(
     [
       报备.id,
       操作人编号,
-      JSON.stringify({ opportunityId: 商机编号结果, opportunityName: 项目名称 }),
+      JSON.stringify({
+        opportunityId: 商机编号结果,
+        opportunityName: 项目名称,
+        leadId: 来源线索?.id || "",
+        leadNo: 来源线索?.leadNo || "",
+      }),
     ],
   );
+  if (来源线索) {
+    await client.query(
+      `
+      UPDATE crm.leads
+      SET extra_json = extra_json || $2::jsonb, updated_at = now(), row_version = row_version + 1
+      WHERE id = $1::uuid
+      `,
+      [
+        来源线索.id,
+        JSON.stringify({
+          convertedCustomerId: 客户编号 || "",
+          convertedOpportunityId: 商机编号结果,
+          convertedOpportunityNo: 商机编号,
+          convertedAt: new Date().toISOString(),
+        }),
+      ],
+    );
+    await client.query(
+      `
+      INSERT INTO crm.lead_events (
+        lead_id, event_code, from_status_code, to_status_code, actor_user_id, reason, extra_json
+      )
+      VALUES ($1::uuid, 'lead.opportunity_created', 'converted', 'converted', $2::uuid,
+        '客户报备审批通过后自动生成商机', $3::jsonb)
+      `,
+      [
+        来源线索.id,
+        操作人编号 || null,
+        JSON.stringify({
+          opportunityId: 商机编号结果,
+          opportunityNo: 商机编号,
+          opportunityName: 项目名称,
+          registrationId: 报备.id,
+        }),
+      ],
+    );
+  }
   await 写入审计日志(client, {
     用户: 参数.用户,
     操作者编号: 操作人编号 || undefined,
@@ -12957,12 +17816,17 @@ async function 自动创建报备商机(
     对象编号: 商机编号结果,
     对象名称: 项目名称,
     结果: "success",
-    说明: `客户报备「${报备.id}」审核通过后自动创建商机「${项目名称}」。`,
+    说明: `客户报备「${报备.id}」审核通过后自动创建商机「${项目名称}」${来源线索 ? `，来源线索「${来源线索.leadNo}」` : ""}。`,
     变更后: {
       opportunityNo: 商机编号,
       opportunityName: 项目名称,
       registrationId: 报备.id,
       customerName: 报备.customer_name,
+      sourceLeadId: 来源线索?.id || "",
+      sourceLeadNo: 来源线索?.leadNo || "",
+      sourceLeadName: 来源线索?.leadName || "",
+      regionManagerUserId: 区管销售.userId,
+      regionManagerName: 区管销售.displayName,
       endpointRange: 端点范围,
       protectDays: 读取报备保护天数(数据),
     },
@@ -13057,14 +17921,14 @@ async function 查询或创建客户(
   client: PoolClient,
   客户名称: string,
   输入: Record<string, unknown>,
-): Promise<string> {
+  用户: 当前业务用户 | null,
+): Promise<客户写入结果> {
   const normalized = 归一化名称(客户名称);
-  const result = await client.query<{ id: string }>(
+  const 新增结果 = await client.query<{ id: string }>(
     `
     INSERT INTO crm.customers (customer_name, normalized_name, credit_code, status_code, extra_json)
     VALUES ($1, $2, $3, 'active', $4::jsonb)
-    ON CONFLICT (normalized_name) WHERE status_code <> 'merged'
-    DO UPDATE SET updated_at = now(), extra_json = crm.customers.extra_json || EXCLUDED.extra_json
+    ON CONFLICT (normalized_name) WHERE status_code <> 'merged' AND deleted_at IS NULL DO NOTHING
     RETURNING id
     `,
     [
@@ -13074,7 +17938,52 @@ async function 查询或创建客户(
       JSON.stringify(输入),
     ],
   );
-  return 读取返回编号(result.rows[0]);
+  const 新增编号 = 新增结果.rows[0]?.id;
+  if (新增编号) {
+    await 写入客户Webhook事件(client, {
+      eventType: "crm.customer.created",
+      customerId: 新增编号,
+      user: 用户,
+      changeReason: "商机创建客户档案",
+    });
+    return { customerId: 新增编号, created: true, changedFields: [] };
+  }
+
+  const 已有结果 = await client.query<{ id: string }>(
+    `
+    SELECT id::text AS id
+    FROM crm.customers
+    WHERE normalized_name = $1 AND status_code <> 'merged' AND deleted_at IS NULL
+    LIMIT 1
+    FOR UPDATE
+    `,
+    [normalized],
+  );
+  const customerId = 已有结果.rows[0]?.id;
+  if (!customerId) {
+    throw new 应用错误("V3_CUSTOMER_WRITE_FAILED", "客户档案写入失败，请稍后重试。", 500);
+  }
+  const 变更前 = await 读取客户Webhook数据(client, customerId);
+  await client.query(
+    `
+    UPDATE crm.customers
+    SET updated_at = now(), extra_json = extra_json || $2::jsonb
+    WHERE id = $1::uuid AND status_code <> 'merged' AND deleted_at IS NULL
+    `,
+    [customerId, JSON.stringify(输入)],
+  );
+  const 变更后 = await 读取客户Webhook数据(client, customerId);
+  const changedFields = 变更前 && 变更后 ? 比较客户Webhook变更字段(变更前, 变更后) : [];
+  if (changedFields.length) {
+    await 写入客户Webhook事件(client, {
+      eventType: "crm.customer.updated",
+      customerId,
+      user: 用户,
+      changeReason: "商机维护客户档案",
+      changedFields,
+    });
+  }
+  return { customerId, created: false, changedFields };
 }
 
 async function 查询渠道编号(client: PoolClient, 输入编号: string): Promise<string | null> {
@@ -13234,12 +18143,66 @@ async function 查询区域快照(
     SELECT id::text AS id, region_name
     FROM org.regions
     WHERE id::text = $1 OR region_code = $1 OR region_name = $1
+    ORDER BY CASE WHEN status_code = 'active' THEN 0 ELSE 1 END, region_level DESC, id
     LIMIT 1
     `,
     [id],
   );
   const row = result.rows[0];
   return row ? { id: row.id, name: row.region_name } : null;
+}
+
+/**
+ * 历史迁移可能留下同名的启用区域与停用区域。
+ * 对仍指向停用区域的业务记录，按唯一同名启用区域兜底；无法唯一匹配时保持原编号，避免误改其他区域数据。
+ */
+async function 规整启用区域编号(
+  执行器: Pool | PoolClient,
+  区域编号: string | null,
+): Promise<string | null> {
+  const 有效区域编号 = String(区域编号 || "").trim();
+  if (!有效区域编号) return null;
+  const 当前结果 = await 执行器.query<{
+    id: string;
+    region_name: string;
+    status_code: string;
+  }>(
+    `
+    SELECT id::text AS id, region_name, status_code
+    FROM org.regions
+    WHERE id::text = $1
+    LIMIT 1
+    `,
+    [有效区域编号],
+  );
+  const 当前 = 当前结果.rows[0];
+  if (!当前) return 有效区域编号;
+  if (当前.status_code !== "disabled") return 当前.id;
+  const 同名结果 = await 执行器.query<{
+    id: string;
+    region_name: string;
+    status_code: string;
+  }>(
+    `
+    SELECT id::text AS id, region_name, status_code
+    FROM org.regions
+    WHERE status_code = 'active'
+      AND region_name = $1
+    ORDER BY region_level DESC, id
+    LIMIT 2
+    `,
+    [当前.region_name],
+  );
+  return (
+    选择启用同名区域(
+      { id: 当前.id, regionName: 当前.region_name, statusCode: 当前.status_code },
+      同名结果.rows.map((行) => ({
+        id: 行.id,
+        regionName: 行.region_name,
+        statusCode: 行.status_code,
+      })),
+    ) || 有效区域编号
+  );
 }
 
 async function 查询区域编号(client: PoolClient, 输入名称: string): Promise<string | null> {
@@ -13249,7 +18212,7 @@ async function 查询区域编号(client: PoolClient, 输入名称: string): Pro
     SELECT id::text AS id
     FROM org.regions
     WHERE region_name = $1 OR region_code = $1 OR id::text = $1
-    ORDER BY region_level DESC
+    ORDER BY CASE WHEN status_code = 'active' THEN 0 ELSE 1 END, region_level DESC, id
     LIMIT 1
     `,
     [输入名称],
@@ -13574,7 +18537,108 @@ function 转SQL记录(row: SQL阶段9记录): 阶段9记录 {
     创建时间: 格式化时间(row.创建时间),
     更新时间: 格式化时间(row.更新时间),
     原始数据: row.原始数据 || {},
+    ...(row.开放商机扩展 ? { 商机联动: 构建开放商机联动(row, row.开放商机扩展) } : {}),
   };
+}
+
+const 开放商机业务状态名称: Record<string, string> = {
+  active: "推进中",
+  won: "已赢单",
+  lost: "已丢单",
+  cancelled: "已取消",
+};
+
+function 构建开放商机联动(row: SQL阶段9记录, extension: SQL开放商机扩展): 开放商机联动 {
+  const 原始数据 = row.原始数据 || {};
+  const 业务状态 = row.状态 || "";
+  const 标准阶段 =
+    规范开放商机阶段(业务状态) ||
+    规范开放商机阶段(extension.stageCode) ||
+    规范开放商机阶段(extension.stageName) ||
+    规范开放商机阶段(原始数据.stage);
+  const 原始业务类型 = 读取文本(原始数据, ["businessTypeCode"], "product").toLowerCase();
+  const 业务类型: 业务类型代码 =
+    原始业务类型 === "maintenance" || 原始业务类型 === "维保" ? "maintenance" : "product";
+  const 关联产品订单 = Array.isArray(原始数据.linkedProductOrders)
+    ? 原始数据.linkedProductOrders.flatMap((value) => {
+        if (!value || typeof value !== "object" || Array.isArray(value)) return [];
+        const order = value as Record<string, unknown>;
+        const 产品订单编号 = 读取文本(order, ["orderNo", "编号", "id"], "");
+        if (!产品订单编号) return [];
+        return [
+          {
+            产品订单编号,
+            订单状态: 读取文本(order, ["statusCode", "状态"], ""),
+            金额: 读取数字(order, ["total", "金额"], 0),
+          },
+        ];
+      })
+    : [];
+
+  return {
+    商机编号: row.编号 || row.id,
+    商机名称: row.标题 || row.编号 || row.id,
+    客户: {
+      客户编号: extension.customerId || 读取文本(原始数据, ["customerUuid"], ""),
+      客户名称: row.客户名称 || "",
+      联系人: extension.contact || "",
+      联系人职务: extension.contactPosition || "",
+      联系电话: extension.contactPhone || "",
+      联系邮箱: extension.contactEmail || "",
+      注册地址: extension.registeredAddress || "",
+    },
+    渠道: {
+      渠道编号: 读取文本(原始数据, ["partnerId", "partnerUuid"], ""),
+      渠道名称: row.渠道名称 || "",
+    },
+    负责人: {
+      负责人编号: 读取文本(
+        原始数据,
+        ["assignedStaffId", "assignedStaffUserId", "ownerUserUuid"],
+        "",
+      ),
+      负责人姓名: row.负责人 || "",
+    },
+    区域: {
+      区域编号: 读取文本(原始数据, ["regionId"], ""),
+      区域名称: row.区域 || "",
+    },
+    业务类型编码: 业务类型,
+    业务类型名称: 业务类型 === "maintenance" ? "维保" : "产品",
+    标准阶段编码: 标准阶段 || "",
+    标准阶段名称: 商机阶段名称(标准阶段),
+    业务状态,
+    业务状态名称: 开放商机业务状态名称[业务状态] || 业务状态,
+    金额: Number(row.金额) || 0,
+    预计签约时间: 读取文本(原始数据, ["expectedClose", "signDate"], ""),
+    报备编号: 读取文本(原始数据, ["registrationNo"], ""),
+    最新报价编号: 读取文本(原始数据, ["quoteNo"], ""),
+    关联产品订单,
+    跟进次数: Number(extension.followupCount) || 0,
+    最近跟进时间: extension.latestFollowupAt || "",
+    创建时间: 格式化时间(row.创建时间),
+    更新时间: 格式化时间(row.更新时间),
+  };
+}
+
+/** 兼容V2百分比阶段文本；仅用于开放接口展示，不改变既有阶段推进校验。 */
+function 规范开放商机阶段(value: unknown) {
+  const 文本 = String(value ?? "")
+    .trim()
+    .toLowerCase();
+  if (!文本) return null;
+  if (/输单|丢单|lost/.test(文本)) return "lost";
+  if (/项目取消|已取消|cancel/.test(文本)) return "cancelled";
+  if (/赢单|成交|100\s*%|^100$/.test(文本)) return "won";
+  if (/招投标|商务谈判|投标|bidding|negotiation|(?:^|\s)[89]0\s*%/.test(文本)) return "tender";
+  if (/立项|审批|(?:^|\s)(?:60|65|70)\s*%/.test(文本)) return "project_approval";
+  if (/方案|设计|技术交流|(?:^|\s)40\s*%/.test(文本)) return "customer_solution";
+  if (/测试|poc|(?:^|\s)50\s*%/.test(文本)) return "poc_trial";
+  if (/预算|报价|明确需求|需求|(?:^|\s)(?:20|30)\s*%/.test(文本)) return "demand_discovery";
+  if (/联系上客户|客户见面|见面|有兴趣|感兴趣|(?:^|\s)10\s*%/.test(文本)) {
+    return /联系上客户|(?:^|\s)1\s*%/.test(文本) ? "customer_contact" : "demand_discovery";
+  }
+  return 规范商机阶段(value);
 }
 
 function 读取文本(来源: Record<string, unknown>, keys: string[], fallback = ""): string {
@@ -14217,6 +19281,7 @@ async function 生成区管正式订单编号(
     order_no: string;
     pre_region_order_no: string | null;
     region_confirmed_at: Date | null;
+    assigned_region_manager_user_id: string | null;
     agreement_no: string | null;
     country_calling_code: string | null;
     city_name: string | null;
@@ -14224,6 +19289,7 @@ async function 生成区管正式订单编号(
   }>(
     `
     SELECT o.order_no, o.pre_region_order_no, o.region_confirmed_at,
+      o.assigned_region_manager_user_id::text AS assigned_region_manager_user_id,
       p.agreement_no, p.country_calling_code, p.city_name,
       p.extra_json->>'city' AS extra_city_name
     FROM crm.orders o
@@ -14250,28 +19316,47 @@ async function 生成区管正式订单编号(
       422,
     );
   }
-  const 区管结果 = await client.query<{
-    user_id: string;
-    username: string;
-    email: string | null;
-  }>(
-    `
+  const 查询可生成编号区管 = (目标用户编号: string | null, 允许停用指定区管 = false) =>
+    client.query<{
+      user_id: string;
+      username: string;
+      email: string | null;
+    }>(
+      `
     SELECT u.id::text AS user_id, u.username::text AS username, u.email::text AS email
     FROM iam.users u
     JOIN iam.user_roles ur ON ur.user_id = u.id
     JOIN iam.roles r ON r.id = ur.role_id AND r.status_code = 'active'
     JOIN crm.orders o ON o.id = $1::uuid
     JOIN channel.partners p ON p.id = o.partner_id
-    WHERE u.id = $2::uuid
-      AND u.status_code = 'active'
+    WHERE (
+        u.status_code = 'active'
+        OR (
+          $3::boolean
+          AND $2::uuid IS NOT NULL
+          AND u.id = $2::uuid
+        )
+      )
       AND r.role_code IN ('admin', 'region_manager')
       AND u.region_id IS NOT NULL
       AND u.region_id = p.region_id
+      AND ($2::uuid IS NULL OR u.id = $2::uuid)
+    ORDER BY
+      CASE WHEN u.id = $2::uuid THEN 0 ELSE 1 END,
+      CASE WHEN r.role_code = 'region_manager' THEN 0 ELSE 1 END,
+      u.created_at ASC,
+      u.id
     LIMIT 1
     `,
-    [订单编号, 当前用户.userId],
-  );
-  const 区管 = 区管结果.rows[0];
+      [订单编号, 目标用户编号, 允许停用指定区管],
+    );
+  const 目标区管编号 =
+    当前用户.roleCode === "superadmin" ? 订单.assigned_region_manager_user_id : 当前用户.userId;
+  // 超管兜底时必须保留原指定区管的正式编号身份；仅该兜底路径允许读取已停用账号。
+  let 区管 = (await 查询可生成编号区管(目标区管编号, 当前用户.roleCode === "superadmin")).rows[0];
+  if (!区管 && 当前用户.roleCode === "superadmin") {
+    区管 = (await 查询可生成编号区管(null)).rows[0];
+  }
   if (!区管) {
     throw new 应用错误(
       "V3_ORDER_REGION_MANAGER_REQUIRED",
@@ -14481,6 +19566,7 @@ async function 校验订单所属区域区管(
   订单编号: string,
   当前用户: 业务用户上下文 | null,
 ): Promise<void> {
+  if (当前用户?.roleCode === "superadmin") return;
   if (!当前用户?.userId) {
     throw new 应用错误(
       "V3_ORDER_REGION_MANAGER_REQUIRED",
@@ -14498,9 +19584,19 @@ async function 校验订单所属区域区管(
     JOIN channel.partners p ON p.id = o.partner_id
     WHERE u.id = $2::uuid
       AND u.status_code = 'active'
-      AND r.role_code IN ('admin', 'region_manager')
       AND u.region_id IS NOT NULL
       AND u.region_id = p.region_id
+      AND (
+        (
+          o.assigned_region_manager_user_id IS NOT NULL
+          AND o.assigned_region_manager_user_id = u.id
+          AND r.role_code = 'region_manager'
+        )
+        OR (
+          o.assigned_region_manager_user_id IS NULL
+          AND r.role_code IN ('admin', 'region_manager')
+        )
+      )
     LIMIT 1
     `,
     [订单编号, 当前用户.userId],
@@ -14508,7 +19604,7 @@ async function 校验订单所属区域区管(
   if (!result.rows[0]?.allowed) {
     throw new 应用错误(
       "V3_ORDER_REGION_MANAGER_REQUIRED",
-      "仅订单所属区域的区管账号可以确认或调价。",
+      "仅该订单指定的区管销售可以审批和操作；存量订单由同区域区管处理。",
       403,
     );
   }
@@ -15014,11 +20110,26 @@ function 构建渠道经营摘要(输入: {
   订单数: number;
   商机金额: number;
   订单金额: number;
+  当年成交订单数?: number;
+  当年成交金额?: number;
+  去年成交订单数?: number;
 }): 渠道经营摘要 {
   const 比率 = (分子: number, 分母: number): number =>
     分母 > 0 ? Math.round((分子 / 分母) * 1000) / 10 : 0;
+  const 当年成交订单数 = Math.max(0, Math.trunc(Number(输入.当年成交订单数 || 0)));
+  const 当年成交金额 = Math.max(0, Number(输入.当年成交金额 || 0));
+  const 当年客单价 =
+    当年成交订单数 > 0 ? Math.round((当年成交金额 / 当年成交订单数) * 100) / 100 : 0;
+  const 去年成交订单数 = Math.max(0, Math.trunc(Number(输入.去年成交订单数 || 0)));
   return {
     ...输入,
+    当年成交订单数,
+    当年成交金额,
+    当年客单价,
+    去年成交订单数,
+    活跃度份数: 计算渠道活跃度份数(当年成交订单数),
+    去年活跃度份数: 计算渠道活跃度份数(去年成交订单数),
+    活跃度满分: 渠道活跃度满分,
     客户转商机率: 比率(输入.商机数, 输入.客户数),
     商机转报价率: 比率(输入.报价单数, 输入.商机数),
     报价转订单率: 比率(输入.订单数, 输入.报价单数),

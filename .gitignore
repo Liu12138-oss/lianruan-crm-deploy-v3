@@ -27,6 +27,7 @@ scripts/logs/
 
 # 临时目录与构建产物
 tmp/
+tmp_release/
 .tmp-test/
 dist/
 build/

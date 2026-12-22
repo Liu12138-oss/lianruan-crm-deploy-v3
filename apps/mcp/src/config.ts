@@ -38,6 +38,7 @@ export interface McpConfig {
   oauthResource?: string;
   oauthAudience?: string;
   oauthJwksUrl?: string;
+  identityMapFile?: string;
   oauthScopes: string[];
   oauthAllowedOrigins: string[];
   oauthDcrEnabled: boolean;
@@ -85,10 +86,11 @@ export function readMcpConfig(
       (!env.V3_MCP_OAUTH_ISSUER?.trim() ||
         !env.V3_MCP_OAUTH_RESOURCE?.trim() ||
         !env.V3_MCP_OAUTH_AUDIENCE?.trim() ||
-        !env.V3_MCP_OAUTH_JWKS_URL?.trim())
+        !env.V3_MCP_OAUTH_JWKS_URL?.trim() ||
+        !env.V3_MCP_IDENTITY_MAP_FILE?.trim())
     ) {
       throw new McpConfigError(
-        "非本地测试模式启用真实MCP工具时必须配置 OAuth issuer、resource、audience 和 JWKS 地址。",
+        "非本地测试模式启用真实MCP工具时必须配置 OAuth issuer、resource、audience、JWKS 地址和显式身份映射文件。",
       );
     }
   }
@@ -210,6 +212,7 @@ function 读取OAuth配置(
   | "oauthResource"
   | "oauthAudience"
   | "oauthJwksUrl"
+  | "identityMapFile"
   | "oauthScopes"
   | "oauthAllowedOrigins"
   | "oauthDcrEnabled"
@@ -225,6 +228,9 @@ function 读取OAuth配置(
       : {}),
     ...(env.V3_MCP_OAUTH_JWKS_URL?.trim()
       ? { oauthJwksUrl: env.V3_MCP_OAUTH_JWKS_URL.trim() }
+      : {}),
+    ...(env.V3_MCP_IDENTITY_MAP_FILE?.trim()
+      ? { identityMapFile: env.V3_MCP_IDENTITY_MAP_FILE.trim() }
       : {}),
     oauthScopes: 读取文本列表(env.V3_MCP_OAUTH_SCOPES).length
       ? 读取文本列表(env.V3_MCP_OAUTH_SCOPES)

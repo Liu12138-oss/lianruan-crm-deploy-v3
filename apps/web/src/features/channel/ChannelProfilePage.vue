@@ -16,9 +16,11 @@ import { 渠道可作一级上级 } from "./channel-level.js";
 import {
   保存渠道商层级,
   保存渠道核心档案,
+  查询标准城市选项,
   查询渠道核心档案,
   type 渠道核心档案,
 } from "./channel-profile-client.js";
+import { 匹配城市, type 城市检索项, 构建城市检索项 } from "./city-search.js";
 
 const 路由 = useRoute();
 const 路由器 = useRouter();
@@ -33,7 +35,12 @@ const 档案 = ref<渠道核心档案 | null>(null);
 const 渠道目标 = ref<渠道年度订单目标 | null>(null);
 const 编辑分组 = ref("business");
 const 渠道候选 = ref<阶段9记录[]>([]);
+const 城市选项 = ref<城市检索项[]>([]);
+const 服务城市筛选 = ref("");
 const 当前年份 = new Date().getFullYear();
+const 服务城市选项 = computed(() =>
+  服务城市筛选.value ? 匹配城市(城市选项.value, 服务城市筛选.value) : 城市选项.value,
+);
 
 const 表单 = reactive({
   name: "",
@@ -50,7 +57,7 @@ const 表单 = reactive({
   invoiceCapability: "",
   businessScope: "",
   address: "",
-  serviceAreasText: "",
+  serviceAreas: [] as string[],
   contact: "",
   phone: "",
   email: "",
@@ -63,6 +70,7 @@ const 表单 = reactive({
   techServiceType: "",
   agencyBrandsText: "",
   typicalCustomersText: "",
+  mainIndustryText: "",
   customerIndustriesText: "",
   authorizedProductsText: "",
   qualificationsText: "",
@@ -163,6 +171,7 @@ watch(
 onMounted(() => {
   if (!档案.value) void 加载档案();
   void 加载渠道候选();
+  void 加载城市选项();
   应用路由分组();
 });
 
@@ -261,7 +270,9 @@ function 应用档案(数据: 渠道核心档案) {
   表单.invoiceCapability = 文本(简介.invoiceCapability);
   表单.businessScope = 文本(简介.businessScope);
   表单.address = 文本(简介.address || 数据.address);
-  表单.serviceAreasText = 列表文本(简介.serviceAreas || 数据.city || 数据.region);
+  表单.serviceAreas = [
+    ...new Set(列表数组(简介.serviceAreas || 数据.city || 数据.region).map(规范服务城市)),
+  ];
   表单.contact = 文本(数据.contact);
   表单.phone = 文本(数据.phone);
   表单.email = 文本(数据.email);
@@ -270,14 +281,14 @@ function 应用档案(数据: 渠道核心档案) {
   表单.cooperationBackground = 文本(简介.cooperationBackground);
   表单.cooperationLevel = 文本(数据.cooperationLevel || 简介.cooperationLevel || "none");
   const 主档层级 = 文本(数据.partnerLevel || 简介.partnerLevel || "none");
-  const 有有效下级 = Array.isArray(数据.childPartnerIds) && 数据.childPartnerIds.length > 0;
-  表单.distributionLevel = 主档层级 === "none" && 有有效下级 ? "primary" : 主档层级;
+  表单.distributionLevel = 主档层级;
   表单.parentPartnerIds = Array.isArray(数据.parentPartnerIds)
     ? 数据.parentPartnerIds.map(文本).filter(Boolean)
     : [];
   表单.techServiceType = 规范技术服务商类型(文本(简介.techServiceType));
   表单.agencyBrandsText = 列表文本(简介.agencyBrands);
   表单.typicalCustomersText = 列表文本(简介.typicalCustomers);
+  表单.mainIndustryText = 列表文本(简介.mainIndustry);
   表单.customerIndustriesText = 列表文本(简介.customerIndustries);
   表单.authorizedProductsText = 列表文本(简介.authorizedProducts);
   表单.qualificationsText = 列表文本(简介.qualifications);
@@ -311,7 +322,7 @@ async function 保存() {
       invoiceCapability: 表单.invoiceCapability,
       businessScope: 表单.businessScope,
       address: 表单.address,
-      serviceAreas: 拆分列表(表单.serviceAreasText),
+      serviceAreas: 表单.serviceAreas,
       contact: 表单.contact,
       phone: 表单.phone,
       email: 表单.email,
@@ -321,6 +332,7 @@ async function 保存() {
       techServiceType: 表单.techServiceType,
       agencyBrands: 拆分列表(表单.agencyBrandsText),
       typicalCustomers: 拆分列表(表单.typicalCustomersText),
+      mainIndustry: 拆分列表(表单.mainIndustryText),
       customerIndustries: 拆分列表(表单.customerIndustriesText),
       authorizedProducts: 拆分列表(表单.authorizedProductsText),
       qualifications: 拆分列表(表单.qualificationsText),
@@ -448,6 +460,28 @@ function 打开经营明细(模块: "registrations" | "opportunities" | "quotes"
     orders: "/admin/order",
   };
   void 路由器.push({ path: 路径[模块], query: { partnerId: 编号 } });
+}
+
+async function 加载城市选项() {
+  try {
+    城市选项.value = 构建城市检索项(await 查询标准城市选项());
+    表单.serviceAreas = [...new Set(表单.serviceAreas.map(规范服务城市))];
+  } catch {
+    城市选项.value = [];
+  }
+}
+
+function 规范服务城市(值: string): string {
+  const 名称 = 文本(值);
+  const 命中 = 城市选项.value.find(
+    (城市) => 城市.名称 === 名称 || 城市.名称.replace(/市$/u, "") === 名称,
+  );
+  return 命中?.名称 || 名称;
+}
+
+function 列表数组(值: unknown): string[] {
+  if (Array.isArray(值)) return 值.map(文本).filter(Boolean);
+  return 拆分列表(文本(值));
 }
 
 function 拆分列表(值: string): string[] {
@@ -747,13 +781,27 @@ function 拆分列表(值: string): string[] {
                 :disabled="!可编辑"
                 placeholder="增值税专票 / 普通发票"
             /></label>
-            <label
-              ><span>服务区域</span
-              ><input
-                v-model="表单.serviceAreasText"
+            <label class="全宽">
+              <span>服务区域（标准地市）</span>
+              <el-select
+                v-model="表单.serviceAreas"
+                multiple
+                filterable
+                collapse-tags
+                collapse-tags-tooltip
                 :disabled="!可编辑"
-                placeholder="多个区域用顿号分隔"
-            /></label>
+                :filter-method="(查询: string) => (服务城市筛选 = 查询)"
+                placeholder="搜索并选择标准地市，可多选"
+              >
+                <el-option
+                  v-for="城市 in 服务城市选项"
+                  :key="城市.名称"
+                  :label="城市.名称"
+                  :value="城市.名称"
+                />
+              </el-select>
+              <small>支持中文、全拼或首字母检索，已包含直辖市。</small>
+            </label>
             <label class="全宽"
               ><span>注册 / 办公地址</span
               ><input v-model="表单.address" :disabled="!可编辑" placeholder="详细地址"
@@ -895,11 +943,19 @@ function 拆分列表(值: string): string[] {
               />
             </label>
             <label class="全宽"
-              ><span>客户行业</span
+              ><span>主要行业</span
+              ><textarea
+                v-model="表单.mainIndustryText"
+                :disabled="!可编辑"
+                placeholder="制造业、金融、医疗等，多个行业用顿号分隔"
+              />
+            </label>
+            <label class="全宽"
+              ><span>主要客户或行业</span
               ><textarea
                 v-model="表单.customerIndustriesText"
                 :disabled="!可编辑"
-                placeholder="金融、制造业、医疗等，多个行业用顿号分隔"
+                placeholder="填写主要客户群体或行业，多个值用顿号分隔"
               />
             </label>
             <label class="全宽"
@@ -1000,7 +1056,7 @@ function 拆分列表(值: string): string[] {
   border: 1px solid #d5e2f0;
   border-radius: 8px;
   background: #fff;
-  color: #4f6178;
+  color: #40536b;
   font: inherit;
   font-size: 11px;
   font-weight: 700;
@@ -1070,7 +1126,7 @@ function 拆分列表(值: string): string[] {
   font-size: 11px;
 }
 .渠道路由卡 small {
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
 }
 .档案侧栏 nav {
@@ -1083,7 +1139,7 @@ function 拆分列表(值: string): string[] {
   border: 1px solid #e1eaf5;
   border-radius: 8px;
   background: #f8fbff;
-  color: #4f6178;
+  color: #40536b;
   font: inherit;
   font-size: 11px;
   font-weight: 700;
@@ -1111,7 +1167,7 @@ function 拆分列表(值: string): string[] {
   border-top: 1px solid #edf2f7;
 }
 .档案侧栏 dt {
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
 }
 .档案侧栏 dd {
@@ -1144,7 +1200,7 @@ function 拆分列表(值: string): string[] {
 }
 .档案分组 p {
   margin: 6px 0 0;
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
 }
 .核验开关 {
@@ -1262,7 +1318,7 @@ function 拆分列表(值: string): string[] {
 
 .目标字段 small,
 .目标数据卡 small {
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
   line-height: 1.5;
 }
@@ -1306,7 +1362,7 @@ function 拆分列表(值: string): string[] {
 
 .目标金额输入 input:disabled,
 .目标备注 textarea:disabled {
-  color: #8391a5;
+  color: #5f6f84;
   background: #f6f8fb;
 }
 
@@ -1345,7 +1401,7 @@ function 拆分列表(值: string): string[] {
 }
 
 .目标动作 > span {
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
 }
 .表单网格 {
@@ -1392,7 +1448,7 @@ function 拆分列表(值: string): string[] {
 .表单网格 select:disabled,
 .表单网格 textarea:disabled {
   background: #f6f8fb;
-  color: #8391a5;
+  color: #5f6f84;
 }
 .表单网格 .全宽 {
   grid-column: 1 / -1;

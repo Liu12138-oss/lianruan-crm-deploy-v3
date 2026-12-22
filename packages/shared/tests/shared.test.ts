@@ -11,6 +11,7 @@ import {
   判断健康状态,
   到期数据源目录,
   应用错误,
+  生成收益核算表PDF,
   生成正式报价单PDF,
   生成订单预审采购内容,
 } from "../src/index.js";
@@ -187,4 +188,91 @@ describe("正式报价单 PDF", () => {
     expect(内容).toContain("服务项：");
     expect(内容).not.toContain("硬件网关");
   });
+
+  it("隐藏明细价格时只保留产品、点数和报价总额", () => {
+    const 基础数据 = {
+      报价编号: "BJ-2026-0002",
+      合同对方: "渠道商甲",
+      最终用户: "客户乙",
+      所属区域: "南区-湖南MBU",
+      明细: [
+        {
+          名称: "终端管理许可",
+          数量: "200",
+          单价: "270",
+          金额: "54000",
+          类型: "软件产品" as const,
+        },
+      ],
+      合计金额: "54000",
+      生成时间: "2026-08-27T00:00:00.000Z",
+    };
+    const 普通文本 = 提取PDF中文文本(生成正式报价单PDF(基础数据));
+    const 渠道文本 = 提取PDF中文文本(生成正式报价单PDF({ ...基础数据, 隐藏明细价格: true }));
+
+    expect(普通文本).toContain("单价（元）");
+    expect(普通文本).toContain("小计（元）");
+    expect(普通文本).toContain("产品合计");
+    expect(渠道文本).toContain("终端管理许可");
+    expect(渠道文本).toContain("报价总额");
+    expect(渠道文本).not.toContain("单价（元）");
+    expect(渠道文本).not.toContain("小计（元）");
+    expect(渠道文本).not.toContain("产品合计");
+  });
+
+  it("生成订单预审收益核算表并包含收益状态、项目收益和公式版本", () => {
+    const 内容 = 生成收益核算表PDF({
+      订单编号: "LP-2026-0001",
+      报价编号: "BJ-2026-0001",
+      合同对方: "渠道商甲",
+      最终用户: "客户乙",
+      所属区域: "东区-江苏组",
+      收益状态: "订单预审估算",
+      公式版本: "weidun-v2-total-input",
+      质保年限: 3,
+      采购维保年限: 0,
+      生成时间: "2026-11-26T00:00:00.000Z",
+      产品合同额: "6630.000000",
+      服务合同额: "0.000000",
+      硬件内部成本: "0.000000",
+      硬件年度质保成本: "0.000000",
+      硬件年度维保成本: "0.000000",
+      产品税费: "331.500000",
+      服务税费: "0.000000",
+      质保成本: "0.000000",
+      采购维保成本: "0.000000",
+      合同有效收入: "6298.500000",
+      项目收益: "6298.500000",
+      硬件明细: [],
+      缺失说明: [],
+    });
+
+    expect(内容.subarray(0, 8).toString("binary")).toBe("%PDF-1.7");
+    expect(内容.toString("binary")).toContain("/CIDFontType2");
+    const 文本 = 提取PDF中文文本(内容);
+    expect(文本).toContain("微盾产品收益核算表");
+    expect(文本).toContain("项目收益");
+    expect(内容.toString("latin1")).toContain("weidun-v2-total-input");
+  });
 });
+
+/** 读取本文件生成的 PDF：中文使用 Identity-H 子集字体，需要借助 ToUnicode 映射还原可见文本。 */
+function 提取PDF中文文本(内容: Buffer): string {
+  const 原始 = 内容.toString("binary");
+  const 映射 = new Map<string, string>();
+  for (const 匹配 of 原始.matchAll(/<([0-9A-F]{4})> <\1> <([0-9A-F]{4})>/g)) {
+    const [, 编码, Unicode] = 匹配;
+    if (编码 && Unicode) 映射.set(编码, String.fromCodePoint(Number.parseInt(Unicode, 16)));
+  }
+  const 片段: string[] = [];
+  for (const 匹配 of 原始.matchAll(/<([0-9A-F]+)> Tj/g)) {
+    const 编码串 = 匹配[1];
+    if (!编码串) continue;
+    let 文本 = "";
+    for (let 位置 = 0; 位置 < 编码串.length; 位置 += 4) {
+      文本 += 映射.get(编码串.slice(位置, 位置 + 4)) || "";
+    }
+    if (文本) 片段.push(文本);
+  }
+  return 片段.join("\n");
+}

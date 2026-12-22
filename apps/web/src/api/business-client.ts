@@ -42,6 +42,35 @@ export interface 阶段9列表结果 {
   };
 }
 
+export interface 商机归属候选账号 {
+  userId: string;
+  username: string;
+  displayName: string;
+  regionId: string;
+  regionName: string;
+}
+
+export interface 商机归属候选渠道 {
+  partnerUuid: string;
+  partnerId: string;
+  partnerName: string;
+  partnerLevelCode: string;
+  regionId: string;
+  regionName: string;
+  parentPartnerUuid: string;
+  parentPartnerId: string;
+  parentPartnerName: string;
+}
+
+export interface 商机归属候选 {
+  regionId: string;
+  regionName: string;
+  regionManagers: 商机归属候选账号[];
+  primaryPartners: 商机归属候选渠道[];
+  secondaryPartners: 商机归属候选渠道[];
+  unclassifiedPartners?: 商机归属候选渠道[];
+}
+
 export interface 客户查重冲突明细 {
   id: string;
   发生时间: string;
@@ -105,6 +134,13 @@ export interface 订单合同附件 {
   上传时间: string;
 }
 
+export interface 业务删除结果 {
+  操作模式: "direct" | "physical" | "approval";
+  提示: string;
+  审批编号?: string;
+  数据?: Record<string, unknown>;
+}
+
 export interface 渠道年度订单目标 {
   year: number;
   targetAmount: number;
@@ -127,6 +163,91 @@ export interface 阶段9概览 {
     正式落表: string;
     校验结论: string;
   };
+}
+
+export type 区域经营阶段代码 =
+  "firstVisit" | "training" | "customerOpen" | "certification" | "registration" | "firstOrder";
+
+export interface 区域经营总览范围 {
+  类型: "national" | "region";
+  名称: string;
+  区域名称列表: string[];
+  已映射省份: string[];
+  未映射区域: string[];
+  待核对渠道数: number;
+}
+
+export interface 区域经营总览汇总 {
+  渠道总数: number;
+  合作中渠道: number;
+  首单渠道: number;
+  首单率: number;
+  有效商机金额: number;
+  确认订单金额: number;
+  待审批: number;
+}
+
+export interface 省份经营总览 {
+  名称: string;
+  简称: string;
+  区域名称列表: string[];
+  渠道总数: number;
+  合作中渠道: number;
+  首单渠道: number;
+  首单率: number;
+  有效商机金额: number;
+  确认订单金额: number;
+  待审批: number;
+  阶段: Record<区域经营阶段代码, number>;
+  渠道状态: {
+    合作中: number;
+    待审核: number;
+    未通过: number;
+    已停用: number;
+  };
+}
+
+export interface 城市经营总览 {
+  名称: string;
+  省份: string;
+  区域名称列表: string[];
+  渠道总数: number;
+  合作中渠道: number;
+  首单渠道: number;
+  有效商机金额: number;
+  确认订单金额: number;
+}
+
+export interface 区域经营汇总 {
+  名称: string;
+  所属大区: string;
+  省份列表: string[];
+  渠道总数: number;
+  合作中渠道: number;
+  首单渠道: number;
+  首单率: number;
+  有效商机金额: number;
+  确认订单金额: number;
+  待审批: number;
+  阶段: Record<区域经营阶段代码, number>;
+}
+
+export interface 区域经营提醒 {
+  级别: "high" | "medium" | "low";
+  标题: string;
+  描述: string;
+}
+
+export interface 区域经营总览 {
+  范围: 区域经营总览范围;
+  统计月份: string;
+  数据截至: string;
+  汇总: 区域经营总览汇总;
+  阶段: Array<{ 代码: 区域经营阶段代码; 名称: string; 数量: number }>;
+  省份: 省份经营总览[];
+  城市: 城市经营总览[];
+  区域: 区域经营汇总[];
+  经营提醒: 区域经营提醒[];
 }
 
 /** 单项取价过程：原型「软件模块」表要求逐项展示标准价 / 区域覆盖 / 渠道比例 / 最终单价。 */
@@ -172,6 +293,51 @@ export interface 报价试算结果 {
     一级: number;
     二级: number;
   };
+  /** 内部管理角色的报价折扣调整面板数据；渠道端和标准报价不返回。 */
+  价格调整?: {
+    可调整: boolean;
+    不可调整原因: string;
+    已调整: boolean;
+    模式: "none" | "ratio" | "primary" | "secondary";
+    调整系数: number;
+    规则金额: number;
+    原价金额: number;
+    区域覆盖金额: number;
+    下限金额: number;
+    上限金额: number;
+    一级渠道金额: number;
+    二级渠道金额: number;
+    维保金额: number;
+    调整后金额: number;
+    优惠金额: number;
+    区域优惠金额: number;
+    相对原价折扣: number | null;
+    相对区域折扣: number | null;
+    当前规则原价折扣: number | null;
+    当前规则区域折扣: number | null;
+    一级原价折扣: number | null;
+    一级区域折扣: number | null;
+    二级原价折扣: number | null;
+    二级区域折扣: number | null;
+    一级配置比例: number | null;
+    二级配置比例: number | null;
+    原因: string;
+    操作人: string;
+    操作人角色: string;
+    操作时间: string;
+  };
+}
+
+/** 友商 IPG 参考价：只用于报价页实时对比，不参与报价保存和订单主线。 */
+export interface 友商参考价 {
+  ipgReferenceTotal: number;
+  lianruanTotal: number;
+  difference: number;
+  differenceRatio: number | null;
+  differenceRatioText: string;
+  differenceText: string;
+  notes: string[];
+  calculationVersion?: string;
 }
 
 export interface 开放接口总览 {
@@ -234,6 +400,7 @@ export interface 工作量映射项 {
 
 export interface 渠道成员记录 {
   id: string;
+  accountUserId?: string;
   name: string;
   username: string;
   phone: string;
@@ -284,6 +451,12 @@ export async function 读取阶段9概览(): Promise<阶段9概览> {
   return 请求<阶段9概览>("/api/stage9/overview");
 }
 
+/** 经营总揽只读接口：服务端按当前账号正式辖区返回全国或本区域聚合。 */
+export async function 读取区域经营总览(月份?: string): Promise<区域经营总览> {
+  const 查询 = 月份 ? `?month=${encodeURIComponent(月份)}` : "";
+  return 请求<区域经营总览>(`/api/stage9/regional-overview${查询}`);
+}
+
 export async function 查询阶段9列表(
   模块: 阶段9模块,
   参数: {
@@ -332,6 +505,13 @@ export interface 渠道经营摘要 {
   订单数: number;
   商机金额: number;
   订单金额: number;
+  当年成交订单数: number;
+  当年成交金额: number;
+  当年客单价: number;
+  去年成交订单数: number;
+  活跃度份数: number;
+  去年活跃度份数: number;
+  活跃度满分: number;
   客户转商机率: number;
   商机转报价率: number;
   报价转订单率: number;
@@ -352,6 +532,13 @@ export async function 查询渠道经营摘要(渠道编号: string): Promise<�
       订单数: 0,
       商机金额: 0,
       订单金额: 0,
+      当年成交订单数: 0,
+      当年成交金额: 0,
+      当年客单价: 0,
+      去年成交订单数: 0,
+      活跃度份数: 0,
+      去年活跃度份数: 0,
+      活跃度满分: 10,
       客户转商机率: 0,
       商机转报价率: 0,
       报价转订单率: 0,
@@ -366,6 +553,29 @@ export async function 查询渠道经营摘要(渠道编号: string): Promise<�
  * 服务端 pageSize 上限为 100，列表页 KPI 与检索必须覆盖全量数据，
  * 因此这里按页拉取直到取满「总数」，并返回服务端给出的真实总数。
  */
+interface 阶段9全部缓存项 {
+  创建时间: number;
+  任务: Promise<{ 数据: 阶段9记录[]; 总数: number }>;
+}
+
+const 阶段9全部缓存 = new Map<string, 阶段9全部缓存项>();
+const 阶段9全部缓存时长 = 30_000;
+
+/** 业务写入后由调用方清空，保证缓存不会跨修改残留。 */
+export function 清空阶段9列表缓存(): void {
+  阶段9全部缓存.clear();
+}
+
+function 阶段9缓存键(
+  模块: 阶段9模块,
+  参数: NonNullable<Parameters<typeof 查询阶段9全部>[1]>,
+): string {
+  const 有序参数 = Object.entries(参数)
+    .filter(([, 值]) => 值 !== undefined)
+    .sort(([左键], [右键]) => 左键.localeCompare(右键));
+  return JSON.stringify([模块, 有序参数]);
+}
+
 export async function 查询阶段9全部(
   模块: 阶段9模块,
   参数: {
@@ -377,35 +587,72 @@ export async function 查询阶段9全部(
     最大页数?: number;
   } = {},
 ): Promise<{ 数据: 阶段9记录[]; 总数: number }> {
-  const 每页 = 100;
-  const 最大页数 = 参数.最大页数 ?? 20;
-  const 取页 = (页码: number) =>
-    查询阶段9列表(模块, {
-      ...(参数.keyword ? { keyword: 参数.keyword } : {}),
-      ...(参数.status ? { status: 参数.status } : {}),
-      ...(参数.level ? { level: 参数.level } : {}),
-      ...(参数.region ? { region: 参数.region } : {}),
-      ...(参数.partnerId ? { partnerId: 参数.partnerId } : {}),
-      page: 页码,
-      pageSize: 每页,
-    });
-  const 首页 = await 取页(1);
-  const 总数 = Number(首页.分页?.总数 || 首页.数据.length);
-  const 总页数 = Math.min(最大页数, Math.max(1, Math.ceil(总数 / 每页)));
-  const 各页 = [首页.数据];
-
-  // 大列表按小批并发补齐后续页，既缩短首屏等待，也避免一次压满服务端。
-  for (let 起始页 = 2; 起始页 <= 总页数; 起始页 += 4) {
-    const 页码列表 = Array.from(
-      { length: Math.min(4, 总页数 - 起始页 + 1) },
-      (_, 偏移) => 起始页 + 偏移,
-    );
-    const 结果 = await Promise.all(页码列表.map((页码) => 取页(页码)));
-    各页.push(...结果.map((项) => 项.数据));
+  const 缓存键 = 阶段9缓存键(模块, 参数);
+  const 当前时间 = Date.now();
+  const 命中 = 阶段9全部缓存.get(缓存键);
+  if (命中 && 当前时间 - 命中.创建时间 < 阶段9全部缓存时长) {
+    const 结果 = await 命中.任务;
+    // 页面存在本地插入、替换等数组操作，返回独立数组，避免污染其他页面的缓存。
+    return { ...结果, 数据: [...结果.数据] };
   }
 
-  const 收集 = 各页.flat();
-  return { 数据: 收集, 总数: 总数 || 收集.length };
+  const 任务 = (async () => {
+    const 每页 = 100;
+    const 取页 = (页码: number) =>
+      查询阶段9列表(模块, {
+        ...(参数.keyword ? { keyword: 参数.keyword } : {}),
+        ...(参数.status ? { status: 参数.status } : {}),
+        ...(参数.level ? { level: 参数.level } : {}),
+        ...(参数.region ? { region: 参数.region } : {}),
+        ...(参数.partnerId ? { partnerId: 参数.partnerId } : {}),
+        page: 页码,
+        pageSize: 每页,
+      });
+    const 首页 = await 取页(1);
+    const 总数 = Number(首页.分页?.总数 || 首页.数据.length);
+    const 全部页数 = Math.max(1, Math.ceil(总数 / 每页));
+    const 总页数 = 参数.最大页数 ? Math.min(Math.max(1, 参数.最大页数), 全部页数) : 全部页数;
+    const 各页 = [首页.数据];
+
+    // 大列表按小批并发补齐后续页，既缩短首屏等待，也避免一次压满服务端。
+    for (let 起始页 = 2; 起始页 <= 总页数; 起始页 += 4) {
+      const 页码列表 = Array.from(
+        { length: Math.min(4, 总页数 - 起始页 + 1) },
+        (_, 偏移) => 起始页 + 偏移,
+      );
+      const 结果 = await Promise.all(页码列表.map((页码) => 取页(页码)));
+      各页.push(...结果.map((项) => 项.数据));
+    }
+
+    const 收集 = 各页.flat();
+    return { 数据: 收集, 总数: 总数 || 收集.length };
+  })();
+
+  阶段9全部缓存.set(缓存键, { 创建时间: 当前时间, 任务 });
+  try {
+    return await 任务;
+  } catch (异常) {
+    阶段9全部缓存.delete(缓存键);
+    throw 异常;
+  }
+}
+
+/** 商机归属候选只返回当前账号数据范围内的区管销售和一级、二级渠道。 */
+export async function 查询商机归属候选(
+  参数: {
+    registrationId?: string;
+    partnerId?: string;
+    regionId?: string;
+    primaryPartnerId?: string;
+    includeUnclassifiedPartners?: boolean;
+  } = {},
+): Promise<商机归属候选> {
+  const 查询 = new URLSearchParams();
+  for (const [键, 值] of Object.entries(参数)) {
+    if (值) 查询.set(键, String(值));
+  }
+  const 后缀 = 查询.toString() ? `?${查询.toString()}` : "";
+  return 请求<商机归属候选>(`/api/opportunities/assignment-options${后缀}`);
 }
 
 export async function 标记通知已读(id = ""): Promise<{ updated: boolean; message: string }> {
@@ -501,6 +748,14 @@ export async function 更新报备资料(id: string, 输入: Record<string, unkn
   });
 }
 
+/** 删除客户使用客户列表行对应的报备记录编号；物理删除仅超管可用且要求客户下无商机/报价/订单。 */
+export async function 删除客户(id: string, 原因: string, 物理删除 = false): Promise<业务删除结果> {
+  return 请求<业务删除结果>(`/api/registrations/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    body: JSON.stringify({ reason: 原因, ...(物理删除 ? { physicalDelete: true } : {}) }),
+  });
+}
+
 export async function 创建商机(输入: Record<string, unknown>): Promise<阶段9记录> {
   return 请求<阶段9记录>("/api/opportunities", {
     method: "POST",
@@ -515,8 +770,30 @@ export async function 更新商机(id: string, 输入: Record<string, unknown>):
   });
 }
 
+export async function 删除商机(id: string, 原因: string): Promise<业务删除结果> {
+  return 请求<业务删除结果>(`/api/opportunities/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    body: JSON.stringify({ reason: 原因 }),
+  });
+}
+
 export async function 试算报价(输入: Record<string, unknown>): Promise<报价试算结果> {
   return 请求<报价试算结果>("/api/quotes/workload-preview", {
+    method: "POST",
+    body: JSON.stringify(输入),
+  });
+}
+
+export async function 试算友商参考价(输入: Record<string, unknown>): Promise<友商参考价> {
+  return 请求<友商参考价>("/api/v2/ipg/quote-preview", {
+    method: "POST",
+    body: JSON.stringify(输入),
+  });
+}
+
+/** 快速报价只做参考，不关联商机、不保存报价单；价格口径由服务端按当前角色解析。 */
+export async function 快速报价试算(输入: Record<string, unknown>): Promise<报价试算结果> {
+  return 请求<报价试算结果>("/api/quotes/quick-preview", {
     method: "POST",
     body: JSON.stringify(输入),
   });
@@ -570,6 +847,21 @@ export async function 创建订单(输入: Record<string, unknown>): Promise<阶
   return 请求<阶段9记录>("/api/orders", {
     method: "POST",
     body: JSON.stringify(输入),
+  });
+}
+
+export async function 删除订单(id: string, 原因: string): Promise<业务删除结果> {
+  return 请求<业务删除结果>(`/api/orders/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    body: JSON.stringify({ reason: 原因 }),
+  });
+}
+
+/** 渠道商删除沿用统一业务删除规则：超管直接归档，区管提交审批。 */
+export async function 删除渠道商(id: string, 原因: string): Promise<业务删除结果> {
+  return 请求<业务删除结果>(`/api/partners/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    body: JSON.stringify({ reason: 原因 }),
   });
 }
 
@@ -876,6 +1168,7 @@ export async function 查询渠道成员(partnerId: string): Promise<渠道成�
     const 记录 = 成员 as Record<string, unknown>;
     return {
       id: String(记录.id || 记录.userId || 记录.username || ""),
+      accountUserId: String(记录.uuid || 记录.accountUserId || ""),
       name: String(记录.name || 记录.displayName || 记录.username || ""),
       username: String(记录.username || 记录.userId || ""),
       phone: String(记录.phone || ""),
@@ -956,6 +1249,12 @@ export async function 重置开放接口密钥(id: string): Promise<开放接口
   return 请求<开放接口密钥结果>(`/api/open-api/clients/${encodeURIComponent(id)}/reset-secret`, {
     method: "POST",
     body: JSON.stringify({}),
+  });
+}
+
+export async function 删除开放接口客户端(id: string): Promise<void> {
+  await 请求<{ id: string }>(`/api/open-api/clients/${encodeURIComponent(id)}`, {
+    method: "DELETE",
   });
 }
 
@@ -1079,6 +1378,7 @@ export async function 请求<T>(url: string, init: RequestInit = {}): Promise<T>
       credentials: "include",
       headers: 头部,
     });
+    if ((init.method || "GET").toUpperCase() !== "GET") 清空阶段9列表缓存();
   } catch {
     throw new Error("网络连接失败，请检查网络后重试。");
   }

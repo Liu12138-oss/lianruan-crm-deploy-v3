@@ -23,6 +23,8 @@ export interface 已领取消息事件 {
   eventCode: M1事件代码类型;
   aggregateType: string;
   aggregateId: string;
+  /** 事件所属审批步骤；订单审批待办事件用于按事件本身解析接收人，避免延迟消费时串到后续节点。 */
+  step: string | null;
 }
 
 export interface 已领取外部投递 extends 外部待投递消息 {
@@ -1139,6 +1141,7 @@ export class 消息消费存储 {
       event_code: string;
       aggregate_type: string;
       aggregate_id: string;
+      step: string | null;
     }>(
       `
       WITH 候选 AS (
@@ -1167,13 +1170,15 @@ export class 消息消费存储 {
                   consumption.source_event_id,
                   consumption.event_code,
                   outbox.aggregate_type,
-                  outbox.aggregate_id
+                  outbox.aggregate_id,
+                  outbox.payload_json->>'step' AS step
       )
       SELECT 已领取.id::text AS consumption_id,
              已领取.source_event_id::text AS source_event_id,
              已领取.event_code,
              已领取.aggregate_type,
-             已领取.aggregate_id::text AS aggregate_id
+             已领取.aggregate_id::text AS aggregate_id,
+             已领取.step
       FROM 已领取
       JOIN 候选 ON 候选.id = 已领取.id
       ORDER BY 候选.created_at, 候选.id
@@ -1191,6 +1196,7 @@ export class 消息消费存储 {
         eventCode: 行.event_code as M1事件代码类型,
         aggregateType: 行.aggregate_type,
         aggregateId: 行.aggregate_id,
+        step: 行.step?.trim() || null,
       };
     });
   }
@@ -1317,7 +1323,7 @@ export class 消息消费存储 {
       }
     }
     if (规则 === "order_current_approver" && 事件.eventCode.startsWith("crm.order.")) {
-      return 查询订单当前审批人(client, 事件.aggregateId);
+      return 查询订单当前审批人(client, 事件.aggregateId, 事件.step);
     }
     if (
       规则 === "registration_creator_and_owner" &&
@@ -1330,6 +1336,12 @@ export class 消息消费存储 {
       事件.eventCode === "crm.registration.approval.pending"
     ) {
       return 查询报备待审批接收人(client, 事件.aggregateId, 订阅.recipientScope);
+    }
+    if (事件.eventCode === "crm.lead.claim.pending") {
+      return 查询线索认领待审批接收人(client, 事件.aggregateId);
+    }
+    if (事件.eventCode === "crm.lead.claim.processed") {
+      return 查询线索认领申请人(client, 事件.aggregateId);
     }
     if (规则 === "platform_administrator") {
       return 查询平台管理员(client);
@@ -1347,6 +1359,54 @@ export class 消息消费存储 {
   }
 
   private async 查询事件模板变量(client: PoolClient, 事件: 已领取消息事件): Promise<模板变量字典> {
+    if (事件.eventCode.startsWith("crm.lead.")) {
+      const result = await client.query<{
+        lead_name: string | null;
+        customer_name: string | null;
+        business_no: string | null;
+        partner_name: string | null;
+        submitter_name: string | null;
+        claim_result: string | null;
+        claim_reason: string | null;
+      }>(
+        `
+        SELECT lead.lead_name, lead.customer_name, lead.lead_no AS business_no,
+          COALESCE(NULLIF(partner.partner_name, ''), '未绑定渠道商') AS partner_name,
+          COALESCE(NULLIF(applicant.display_name, ''), NULLIF(applicant.username, ''), '未登记申请人') AS submitter_name,
+          CASE approval.status_code
+            WHEN 'approved' THEN '已通过'
+            WHEN 'rejected' THEN '已驳回'
+            WHEN 'cancelled' THEN '已撤销'
+            ELSE ''
+          END AS claim_result,
+          COALESCE(approval.extra_json->>'reviewRemark', '') AS claim_reason
+        FROM crm.leads lead
+        LEFT JOIN channel.partners partner ON partner.id = lead.partner_id
+        LEFT JOIN iam.users applicant ON applicant.id = lead.claim_requested_by_user_id
+        LEFT JOIN LATERAL (
+          SELECT status_code, extra_json
+          FROM ops.approvals
+          WHERE approval_type_code = 'lead_claim' AND target_id = lead.id
+          ORDER BY created_at DESC, id DESC
+          LIMIT 1
+        ) approval ON true
+        WHERE lead.id = $1::uuid
+        LIMIT 1
+        `,
+        [事件.aggregateId],
+      );
+      const 行 = result.rows[0];
+      if (!行) return {};
+      return {
+        lead_name: 行.lead_name || "",
+        customer_name: 行.customer_name || "",
+        business_no: 行.business_no || "",
+        partner_name: 行.partner_name || "未绑定渠道商",
+        submitter_name: 行.submitter_name || "未登记申请人",
+        claim_result: 行.claim_result || "",
+        claim_reason: 行.claim_reason || "",
+      };
+    }
     if (事件.eventCode.startsWith("crm.registration.")) {
       const result = await client.query<{
         customer_name: string | null;
@@ -1888,6 +1948,7 @@ class 已停用消息规则错误 extends Error {}
 function _默认目标动作(eventCode: M1事件代码类型): 已发布站内订阅["targetAction"] {
   return eventCode === "crm.order.approval.pending" ||
     eventCode === "crm.registration.approval.pending" ||
+    eventCode === "crm.lead.claim.pending" ||
     eventCode === "iam.account.approval.pending" ||
     eventCode === "channel.partner.approval.pending"
     ? "approve"
@@ -2020,18 +2081,32 @@ async function 查询订单负责人(client: PoolClient, 订单编号: string): 
 }
 
 /**
- * 审批接收人只根据订单当前待审批步骤和正式组织、渠道关系解析；解析不到时由调用方写失败事实，
+ * 审批接收人只根据订单审批步骤和正式组织、渠道关系解析；解析不到时由调用方写失败事实，
  * 不向业务负责人或任意管理员扩大投递范围。
+ *
+ * 事件积压后可能在后续节点已进入待办时才被消费，因此优先按事件携带的步骤回查对应审批记录；
+ * 只有历史事件未携带步骤时，才回退到“当前待审批节点”的兼容逻辑。
  */
-async function 查询订单当前审批人(client: PoolClient, 订单编号: string): Promise<string[]> {
+export async function 查询订单当前审批人(
+  client: PoolClient,
+  订单编号: string,
+  步骤?: string | null,
+): Promise<string[]> {
+  const 指定步骤 = 步骤?.trim() || null;
   const result = await client.query<{ user_id: string }>(
     `
     WITH 当前审批 AS (
-      SELECT approval.extra_json->>'step' AS step, approval.applicant_partner_id
+      SELECT
+        approval.extra_json->>'step' AS step,
+        approval.applicant_partner_id,
+        approval.assignee_user_id
       FROM ops.approvals approval
       WHERE approval.target_type = 'order'
         AND approval.target_id = $1::uuid
-        AND approval.status_code = 'pending'
+        AND (
+          ($2::text IS NOT NULL AND approval.extra_json->>'step' = $2::text)
+          OR ($2::text IS NULL AND approval.status_code = 'pending')
+        )
       ORDER BY approval.updated_at DESC
       LIMIT 1
     )
@@ -2054,11 +2129,20 @@ async function 查询订单当前审批人(client: PoolClient, 订单编号: str
     LEFT JOIN channel.partners partner ON partner.id = order_record.partner_id
     WHERE (approval.step = 'primary_confirm' AND partner_member.user_id IS NOT NULL)
        OR (approval.step = 'region_confirm'
-           AND role.role_code IN ('admin', 'region_manager')
-           AND user_account.region_id = partner.region_id)
+           AND (
+             (
+               approval.assignee_user_id IS NOT NULL
+               AND user_account.id = approval.assignee_user_id
+             )
+             OR (
+               approval.assignee_user_id IS NULL
+               AND role.role_code IN ('admin', 'region_manager')
+               AND user_account.region_id = partner.region_id
+             )
+           ))
        OR (approval.step = 'superadmin_confirm' AND role.role_code = 'superadmin')
     `,
-    [订单编号],
+    [订单编号, 指定步骤],
   );
   return result.rows.map((行) => 行.user_id);
 }
@@ -2157,6 +2241,46 @@ export async function 查询报备待审批接收人(
     [指定用户],
   );
   return [...new Set([...角色结果.rows, ...指定用户结果.rows].map((行) => 行.user_id))];
+}
+
+/** 线索认领待办只发给线索所属区域的有效区管，不发给全国区管或超管。 */
+export async function 查询线索认领待审批接收人(
+  client: PoolClient,
+  线索编号: string,
+): Promise<string[]> {
+  const result = await client.query<{ user_id: string }>(
+    `
+    SELECT DISTINCT user_account.id::text AS user_id
+    FROM crm.leads lead
+    JOIN iam.users user_account
+      ON user_account.region_id = lead.region_id
+     AND user_account.status_code = 'active'
+    JOIN iam.user_roles user_role ON user_role.user_id = user_account.id
+    JOIN iam.roles role ON role.id = user_role.role_id AND role.status_code = 'active'
+    WHERE lead.id = $1::uuid
+      AND role.role_code = 'region_manager'
+    `,
+    [线索编号],
+  );
+  return result.rows.map((行) => 行.user_id);
+}
+
+/** 认领审批结果只回报该线索最近一次认领申请人。 */
+export async function 查询线索认领申请人(
+  client: PoolClient,
+  线索编号: string,
+): Promise<string[]> {
+  const result = await client.query<{ user_id: string }>(
+    `
+    SELECT DISTINCT user_account.id::text AS user_id
+    FROM crm.leads lead
+    JOIN iam.users user_account ON user_account.id = lead.claim_requested_by_user_id
+    WHERE lead.id = $1::uuid
+      AND user_account.status_code = 'active'
+    `,
+    [线索编号],
+  );
+  return result.rows.map((行) => 行.user_id);
 }
 
 function 是UUID(value: unknown): value is string {

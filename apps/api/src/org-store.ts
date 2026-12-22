@@ -1,9 +1,19 @@
 import crypto from "node:crypto";
+import { pinyin } from "pinyin-pro";
 
 import { 应用错误 } from "@lianruan/shared";
 import { Pool, type PoolClient } from "pg";
 
 import { 规范化联系电话 } from "./phone-normalization.js";
+import { 创建密码散列 } from "./auth-routes.js";
+import {
+  等级列表,
+  方向列表,
+  读取认证族,
+  模板名称,
+  模板编码,
+} from "./certification-catalog.js";
+import { 解析认证体系工作簿, type 体系表证书行 } from "./certification-workbook.js";
 import {
   type 企业微信映射导入文件,
   type 企业微信映射导入用户,
@@ -37,6 +47,48 @@ export interface 组织导入预览行 {
   status: "valid" | "error";
   data: Record<string, unknown>;
   errors: string[];
+}
+
+export interface 认证体系预览行 extends 体系表证书行 {
+  partnerId: string;
+  matchedPartnerName: string;
+  userId: string;
+  matchedMemberName: string;
+  templateId: string;
+  templateCode: string;
+  templateName: string;
+  plannedUsername: string;
+  action: "新增" | "更新" | "新建账号" | "跳过";
+  errors: string[];
+}
+
+export interface 认证体系预览 {
+  total: number;
+  matched: number;
+  willCreate: number;
+  willUpdate: number;
+  willCreateAccounts: number;
+  skippedNoPartner: number;
+  skippedNoMember: number;
+  skippedOther: number;
+  sheetCount: number;
+  skippedSheets: string[];
+  plannedAccounts: Array<{ displayName: string; username: string; partnerName: string }>;
+  rows: 认证体系预览行[];
+}
+
+export interface 认证体系导入结果 {
+  created: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  errors: Array<{ rowIndex: number; sheetName: string; name: string; message: string }>;
+  createdAccounts: Array<{
+    displayName: string;
+    username: string;
+    partnerName: string;
+    initialPassword: string;
+  }>;
 }
 export interface 组织导入预览 {
   batchId: string;
@@ -117,7 +169,12 @@ export interface 组织数据服务 {
   }): Promise<unknown>;
   指派成员业务角色(input: Record<string, unknown>, actor: 组织操作人): Promise<unknown>;
   结束成员业务角色(id: string, input: Record<string, unknown>, actor: 组织操作人): Promise<unknown>;
-  查询证书模板(类别?: string): Promise<unknown>;
+  查询证书模板(筛选?: {
+    category?: string;
+    family?: string;
+    level?: string;
+    directionCode?: string;
+  }): Promise<unknown>;
   新建证书模板(input: Record<string, unknown>, actor: 组织操作人): Promise<unknown>;
   更新证书模板(id: string, input: Record<string, unknown>, actor: 组织操作人): Promise<unknown>;
   查询成员证书(
@@ -127,13 +184,60 @@ export interface 组织数据服务 {
       partnerId?: string;
       regionId?: string;
       category?: string;
+      family?: string;
+      level?: string;
+      directionCode?: string;
+      issueStatus?: string;
       templateName?: string;
       partnerIds?: string[];
     },
   ): Promise<unknown>;
-  颁发证书(userId: string, input: Record<string, unknown>, actor: 组织操作人): Promise<unknown>;
-  延期证书(id: string, input: Record<string, unknown>, actor: 组织操作人): Promise<unknown>;
-  撤销证书(id: string, input: Record<string, unknown>, actor: 组织操作人): Promise<unknown>;
+  读取证书伙伴范围(username: string): Promise<string[]>;
+  查询证书导入行(
+    rows: Record<string, unknown>[],
+    partnerIds?: string[],
+  ): Promise<unknown>;
+  执行证书导入(
+    rows: Record<string, unknown>[],
+    actor: 组织操作人,
+    partnerIds?: string[],
+  ): Promise<unknown>;
+  预览认证体系表(内容: Buffer, partnerIds?: string[]): Promise<认证体系预览>;
+  执行认证体系表导入(
+    内容: Buffer,
+    actor: 组织操作人,
+    partnerIds?: string[],
+  ): Promise<认证体系导入结果>;
+  颁发证书(
+    userId: string,
+    input: Record<string, unknown>,
+    actor: 组织操作人,
+    partnerIds?: string[],
+  ): Promise<unknown>;
+  延期证书(
+    id: string,
+    input: Record<string, unknown>,
+    actor: 组织操作人,
+    partnerIds?: string[],
+  ): Promise<unknown>;
+  撤销证书(
+    id: string,
+    input: Record<string, unknown>,
+    actor: 组织操作人,
+    partnerIds?: string[],
+  ): Promise<unknown>;
+  更新成员证书(
+    id: string,
+    input: Record<string, unknown>,
+    actor: 组织操作人,
+    partnerIds?: string[],
+  ): Promise<unknown>;
+  删除成员证书(
+    id: string,
+    input: Record<string, unknown>,
+    actor: 组织操作人,
+    partnerIds?: string[],
+  ): Promise<unknown>;
   同步管理账号(actor: 组织操作人): Promise<unknown>;
   统计未归集管理账号(): Promise<unknown>;
   删除用户(userId: string, actor: 组织操作人): Promise<unknown>;
@@ -1524,56 +1628,139 @@ class PostgreSQL组织数据服务 implements 组织数据服务 {
       return r.rows[0];
     });
   }
-  async 查询证书模板(类别?: string) {
+  async 查询证书模板(筛选: {
+    category?: string;
+    family?: string;
+    level?: string;
+    directionCode?: string;
+  } = {}) {
     const q = await this.pool.query(
       `SELECT id::text,template_code AS "templateCode",template_name AS "templateName",
               category,issuer_name AS "issuerName",validity_months AS "validityMonths",
-              status_code AS "statusCode",row_version AS "rowVersion"
-         FROM org.certification_templates
+              certification_family AS "certificationFamily",
+              certification_level AS "certificationLevel",
+              direction_code AS "directionCode",direction_name AS "directionName",
+              product_family AS "productFamily",
+              certification_product_name AS "certificationProductName",
+              is_legacy AS "isLegacy",
+              status_code AS "statusCode",row_version AS "rowVersion",
+              COALESCE(products.items,'[]'::jsonb) AS products
+         FROM org.certification_templates t
+         LEFT JOIN LATERAL (
+           SELECT jsonb_agg(jsonb_build_object(
+             'refType',p.product_ref_type,
+             'refId',COALESCE(NULLIF(p.product_code,''),p.product_ref_id::text),
+             'code',COALESCE(p.product_code,''),
+             'name',p.product_name
+           ) ORDER BY p.product_ref_type,p.product_name) AS items
+           FROM org.certification_template_products p
+           WHERE p.certification_template_id=t.id
+         ) products ON true
         WHERE ($1::text IS NULL OR category=$1::text)
+          AND ($2::text IS NULL OR certification_family=$2::text)
+          AND ($3::text IS NULL OR certification_level=$3::text)
+          AND ($4::text IS NULL OR direction_code=$4::text)
         ORDER BY template_code`,
-      [类别 || null],
+      [筛选.category || null, 筛选.family || null, 筛选.level || null, 筛选.directionCode || null],
     );
     return { items: q.rows };
   }
   async 新建证书模板(input: Record<string, unknown>, actor: 组织操作人) {
-    return this.写入(
-      'INSERT INTO org.certification_templates(template_code,template_name,category,issuer_name,validity_months,created_by_user_id) VALUES($1,$2,$3,$4,$5,$6::uuid) RETURNING id::text,template_code AS "templateCode",template_name AS "templateName",row_version AS "rowVersion"',
-      [
-        文本(input, "templateCode"),
-        文本(input, "templateName"),
-        文本(input, "category", "other"),
-        可选文本(input, "issuerName"),
-        可选正整数(input, "validityMonths"),
-      ],
-      actor,
-      "certification_template.created",
-    );
+    const 产品引用 = 读取证书产品引用(input);
+    return this.事务(async (db) => {
+      const 操作人 = await this.操作人(db, actor);
+      const 产品 = await 解析证书产品(db, 产品引用);
+      const 认证族 = 读取认证族(
+        可选文本(input, "certificationFamily") || 可选文本(input, "family"),
+        "other",
+      );
+      const 等级 = 可选文本(input, "certificationLevel") || 可选文本(input, "level") || 等级列表(认证族)[0] || "";
+      const 方向 = 读取模板方向(input, 认证族);
+      const r = await db.query(
+        `INSERT INTO org.certification_templates(
+           template_code,template_name,category,issuer_name,validity_months,created_by_user_id,
+           certification_family,certification_level,direction_code,direction_name,product_family,
+           certification_product_name,is_legacy
+         ) VALUES($1,$2,$3,$4,$5,$6::uuid,$7,$8,$9,$10,$11,$12,$13)
+         RETURNING id::text,template_code AS "templateCode",template_name AS "templateName",
+           category,issuer_name AS "issuerName",validity_months AS "validityMonths",
+           certification_family AS "certificationFamily",certification_level AS "certificationLevel",
+           direction_code AS "directionCode",direction_name AS "directionName",
+           product_family AS "productFamily",certification_product_name AS "certificationProductName",
+           is_legacy AS "isLegacy",
+           status_code AS "statusCode",row_version AS "rowVersion"`,
+        [
+          文本(input, "templateCode"),
+          文本(input, "templateName"),
+          读取证书类别(input, "other"),
+          可选文本(input, "issuerName"),
+          可选正整数(input, "validityMonths") ?? 24,
+          操作人,
+          认证族,
+          等级 || null,
+          方向.code || null,
+          方向.name || null,
+          方向.productFamily || null,
+          可选文本(input, "certificationProductName") || 方向.productName || null,
+          读取布尔值(input, "isLegacy"),
+        ],
+      );
+      const 模板 = r.rows[0]!;
+      await 保存证书模板产品(db, 模板.id, 产品);
+      await 审计(db, actor, 操作人, "certification_template.created", 模板.id, {
+        ...模板,
+        products: 产品,
+      });
+      return { ...模板, products: 产品 };
+    });
   }
   async 更新证书模板(id: string, input: Record<string, unknown>, actor: 组织操作人) {
     return this.事务(async (db) => {
       const before = await 锁定(db, "org.certification_templates", id);
+      const 产品 = await 解析证书产品(db, 读取证书产品引用(input));
+      const 认证族 = 读取认证族(
+        可选文本(input, "certificationFamily") || before.certification_family,
+        "other",
+      );
+      const 等级 =
+        可选文本(input, "certificationLevel") || before.certification_level || 等级列表(认证族)[0] || "";
+      const 方向 = 读取模板方向(input, 认证族, before);
       const r = await db.query(
         `UPDATE org.certification_templates
             SET template_name=$1,category=$2,issuer_name=$3,validity_months=$4,
-                updated_at=now(),row_version=row_version+1
+                certification_family=$7,certification_level=$8,direction_code=$9,
+                direction_name=$10,product_family=$11,certification_product_name=$13,
+                is_legacy=$12,updated_at=now(),row_version=row_version+1
           WHERE id=$5::uuid AND row_version=$6
           RETURNING id::text,template_code AS "templateCode",template_name AS "templateName",
                     category,issuer_name AS "issuerName",validity_months AS "validityMonths",
+                    certification_family AS "certificationFamily",certification_level AS "certificationLevel",
+                    direction_code AS "directionCode",direction_name AS "directionName",
+                    product_family AS "productFamily",certification_product_name AS "certificationProductName",
+                    is_legacy AS "isLegacy",
                     status_code AS "statusCode",row_version AS "rowVersion"`,
         [
           文本(input, "templateName", before.template_name),
-          文本(input, "category", before.category),
+          读取证书类别(input, before.category),
           可选文本默认(input, "issuerName", before.issuer_name),
-          可选正整数(input, "validityMonths") ?? before.validity_months,
+          可选正整数(input, "validityMonths") ?? before.validity_months ?? 24,
           id,
           版本(input),
+          认证族,
+          等级 || null,
+          方向.code || null,
+          方向.name || null,
+          方向.productFamily || null,
+          读取布尔值(input, "isLegacy", Boolean(before.is_legacy)),
+          可选文本(input, "certificationProductName") || before.certification_product_name || null,
         ],
       );
       if (!r.rows[0]) throw 冲突();
+      await 保存证书模板产品(db, id, 产品);
       const user = await this.操作人(db, actor);
-      await 审计(db, actor, user, "certification_template.updated", id, r.rows[0], before);
-      return r.rows[0];
+      const 更新后 = { ...r.rows[0], products: 产品 };
+      await 审计(db, actor, user, "certification_template.updated", id, 更新后, before);
+      return 更新后;
     });
   }
   async 查询成员证书(
@@ -1583,20 +1770,53 @@ class PostgreSQL组织数据服务 implements 组织数据服务 {
       partnerId?: string;
       regionId?: string;
       category?: string;
+      family?: string;
+      level?: string;
+      directionCode?: string;
+      issueStatus?: string;
       templateName?: string;
       partnerIds?: string[];
     } = {},
   ) {
     const { rows } = await this.pool.query(
       `SELECT c.id::text AS "id",c.user_id::text AS "userId",u.display_name AS "displayName",
+              u.username::text AS "username",
+              t.id::text AS "certificationTemplateId",t.template_code AS "templateCode",
               t.template_name AS "templateName",t.category AS "category",
+              t.certification_family AS "certificationFamily",
+              t.certification_level AS "certificationLevel",
+              t.direction_code AS "directionCode",t.direction_name AS "directionName",
+              t.product_family AS "productFamily",
+              t.certification_product_name AS "certificationProductName",
+              t.is_legacy AS "isLegacy",
+              t.issuer_name AS "templateIssuerName",
+              c.certificate_no AS "certificateNo",c.issuer_name AS "issuerName",
               c.issued_on AS "issuedOn",c.expires_on AS "expiresOn",c.status_code AS "statusCode",
-              c.row_version AS "rowVersion",
+              c.issue_status_code AS "issueStatusCode",
+              c.exam_written_score AS "examWrittenScore",
+              c.exam_interview_score AS "examInterviewScore",
+              c.issue_batch AS "issueBatch",
+              c.certification_region AS "certificationRegion",
+              c.source_code AS "sourceCode",c.import_remark AS "importRemark",
+              c.revoke_reason AS "revokeReason",c.row_version AS "rowVersion",
               ia.org_unit_id::text AS "orgUnitId",ou.unit_name AS "orgUnitName",
-              pm.partner_id::text AS "partnerId",pp.partner_name AS "partnerName"
+              COALESCE(c.partner_id,pm.partner_id)::text AS "partnerId",
+              COALESCE(c.partner_name_snapshot,pp.partner_name) AS "partnerName",
+              reg.region_name AS "regionName",
+              role.role_code AS "businessRoleCode",role.role_name AS "businessRoleName",
+              COALESCE(products.items,'[]'::jsonb) AS products
        FROM org.member_certifications c
        JOIN iam.users u ON u.id=c.user_id
        JOIN org.certification_templates t ON t.id=c.certification_template_id
+       LEFT JOIN LATERAL (
+         SELECT jsonb_agg(jsonb_build_object(
+           'refType',p.product_ref_type,
+           'refId',COALESCE(NULLIF(p.product_code,''),p.product_ref_id::text),
+           'code',COALESCE(p.product_code,''),'name',p.product_name
+         ) ORDER BY p.product_ref_type,p.product_name) AS items
+         FROM org.certification_template_products p
+         WHERE p.certification_template_id=t.id
+       ) products ON true
        LEFT JOIN LATERAL (
          SELECT org_unit_id FROM org.staff_assignments WHERE user_id=c.user_id AND expired_at IS NULL
          ORDER BY is_primary DESC, effective_at DESC LIMIT 1
@@ -1607,7 +1827,19 @@ class PostgreSQL组织数据服务 implements 组织数据服务 {
          WHERE user_id=c.user_id AND status_code='active' AND archived_at IS NULL
          ORDER BY started_at DESC LIMIT 1
        ) pm ON true
-       LEFT JOIN channel.partners pp ON pp.id=pm.partner_id
+       LEFT JOIN channel.partners pp ON pp.id=COALESCE(c.partner_id,pm.partner_id)
+       LEFT JOIN org.regions reg ON reg.id=pp.region_id
+       LEFT JOIN LATERAL (
+         SELECT b.role_code,b.role_name
+         FROM channel.partner_members role_pm
+         JOIN org.member_business_roles mbr ON mbr.partner_member_id=role_pm.id
+         JOIN org.business_roles b ON b.id=mbr.business_role_id
+         WHERE role_pm.user_id=c.user_id AND role_pm.status_code='active'
+           AND role_pm.archived_at IS NULL AND mbr.expired_at IS NULL
+           AND b.domain_code='channel'
+         ORDER BY mbr.is_primary_display DESC,mbr.effective_at DESC
+         LIMIT 1
+       ) role ON true
        WHERE ($1::uuid IS NULL OR c.user_id=$1::uuid)
          AND ($2::uuid IS NULL OR EXISTS (
            SELECT 1
@@ -1642,6 +1874,10 @@ class PostgreSQL组织数据服务 implements 组织数据服务 {
            WHERE cpm.user_id=c.user_id AND cpm.partner_id=ANY($7::uuid[])
              AND cpm.status_code='active' AND cpm.archived_at IS NULL
          ))
+         AND ($8::text IS NULL OR t.certification_family=$8::text)
+         AND ($9::text IS NULL OR t.certification_level=$9::text)
+         AND ($10::text IS NULL OR t.direction_code=$10::text)
+         AND ($11::text IS NULL OR c.issue_status_code=$11::text)
        ORDER BY c.expires_on NULLS LAST`,
       [
         userId || null,
@@ -1651,27 +1887,446 @@ class PostgreSQL组织数据服务 implements 组织数据服务 {
         筛选.category || null,
         筛选.templateName || null,
         筛选.partnerIds && 筛选.partnerIds.length ? 筛选.partnerIds : null,
+        筛选.family || null,
+        筛选.level || null,
+        筛选.directionCode || null,
+        筛选.issueStatus || null,
       ],
     );
     return { items: rows };
   }
-  async 颁发证书(userId: string, input: Record<string, unknown>, actor: 组织操作人) {
+  async 读取证书伙伴范围(username: string) {
+    const r = await this.pool.query<{ partnerIds: string[] }>(
+      `WITH RECURSIVE 区域树 AS (
+         SELECT r.id FROM org.regions r
+         JOIN iam.users u ON u.region_id=r.id
+         WHERE lower(u.username::text)=lower($1)
+         UNION ALL
+         SELECT child.id FROM org.regions child JOIN 区域树 parent ON child.parent_region_id=parent.id
+       )
+       SELECT COALESCE(array_agg(DISTINCT p.id::text), ARRAY[]::text[]) AS "partnerIds"
+       FROM channel.partners p
+       WHERE p.status_code='active' AND p.region_id IN (SELECT id FROM 区域树)`,
+      [username],
+    );
+    return r.rows[0]?.partnerIds || [];
+  }
+  async 查询证书导入行(rows: Record<string, unknown>[], partnerIds?: string[]) {
+    const 结果 = await 解析证书导入数据(this.pool, rows, partnerIds, false);
+    return {
+      total: 结果.length,
+      valid: 结果.filter((行) => 行.errors.length === 0).length,
+      invalid: 结果.filter((行) => 行.errors.length > 0).length,
+      rows: 结果,
+    };
+  }
+  async 执行证书导入(
+    rows: Record<string, unknown>[],
+    actor: 组织操作人,
+    partnerIds?: string[],
+  ) {
+    return this.事务(
+      async (db) => {
+        const 操作人 = await this.操作人(db, actor);
+        const 解析结果 = await 解析证书导入数据(db, rows, partnerIds, true);
+        const 错误行 = 解析结果.filter((行) => 行.errors.length > 0);
+        let 新增 = 0;
+        let 更新 = 0;
+        for (const 行 of 解析结果) {
+          if (行.errors.length || !行.userId || !行.templateId) continue;
+          if (行.existingCertificationId) {
+            const 更新结果 = await db.query(
+              `UPDATE org.member_certifications
+               SET issued_on=COALESCE($1::date,issued_on),expires_on=$2::date,
+                 certificate_no=COALESCE($3,certificate_no),updated_at=now(),row_version=row_version+1
+               WHERE id=$4::uuid AND status_code='active'`,
+              [行.issuedOn || null, 行.expiresOn || null, 行.certificateNo || null, 行.existingCertificationId],
+            );
+            if (更新结果.rowCount !== 1) {
+              行.errors.push("有效证书状态已变化，请刷新后重试。");
+              continue;
+            }
+            await 审计(db, actor, 操作人, "certification.extended", 行.existingCertificationId, 行);
+            更新 += 1;
+          } else {
+            const 新增结果 = await db.query<{ id: string }>(
+              `INSERT INTO org.member_certifications(
+                 user_id,certification_template_id,certificate_no,issuer_name,issued_on,expires_on,created_by_user_id
+               ) VALUES($1::uuid,$2::uuid,$3,$4,$5::date,$6::date,$7::uuid)
+               RETURNING id::text AS id`,
+              [
+                行.userId,
+                行.templateId,
+                行.certificateNo || null,
+                行.templateIssuerName || null,
+                行.issuedOn,
+                行.expiresOn || null,
+                操作人,
+              ],
+            );
+            await 审计(db, actor, 操作人, "certification.issued", 新增结果.rows[0]?.id || null, 行);
+            新增 += 1;
+          }
+        }
+        return {
+          success: 新增 + 更新,
+          created: 新增,
+          updated: 更新,
+          failed: 错误行.length,
+          errors: 错误行,
+        };
+      },
+      { serializable: true },
+    );
+  }
+  async 预览认证体系表(内容: Buffer, partnerIds?: string[]): Promise<认证体系预览> {
+    const 解析 = 解析认证体系工作簿(内容);
+    const 已见编号 = new Set<string>();
+    const 行结果: 认证体系预览行[] = [];
+    let matched = 0;
+    let willCreate = 0;
+    let willUpdate = 0;
+    let willCreateAccounts = 0;
+    const 已用登录名 = await 载入已用登录名(this.pool);
+    const 待建账号 = new Map<
+      string,
+      { displayName: string; username: string; partnerName: string }
+    >();
+    let skippedNoPartner = 0;
+    let skippedNoMember = 0;
+    let skippedOther = 0;
+    const 预览行 = [...解析.rows].sort(
+      (甲, 乙) =>
+        (甲.issuedOn || "").localeCompare(乙.issuedOn || "") || 甲.rowIndex - 乙.rowIndex,
+    );
+    for (const 行 of 预览行) {
+      const 匹配 = await 匹配体系渠道成员(this.pool, 行, partnerIds);
+      const 模板 = await 查找体系模板(this.pool, 行);
+      const errors = 匹配.errors.filter((错误) => !错误.startsWith("未匹配渠道成员"));
+      if (行.dataError) errors.push(行.dataError);
+      if (行.certificateNo) {
+        if (已见编号.has(行.certificateNo)) errors.push("证书编号在文件内重复，导入时将跳过。");
+        else 已见编号.add(行.certificateNo);
+      }
+      let action: 认证体系预览行["action"] = "新增";
+      let plannedUsername = "";
+      if (!匹配.partnerId) {
+        action = "跳过";
+        skippedNoPartner += 1;
+      } else if (!匹配.userId) {
+        const 非活跃 = errors.length
+          ? null
+          : await 查找非活跃渠道同名成员(this.pool, 匹配.partnerId, 行.name);
+        if (errors.length || 非活跃) {
+          action = "跳过";
+          skippedOther += 1;
+          if (非活跃)
+            errors.push(
+              `同名成员「${非活跃.displayName}」已存在但未启用（账号：${非活跃.username}），请先恢复账号或人工处理。`,
+            );
+        } else {
+          action = "新建账号";
+          willCreate += 1;
+          matched += 1;
+          const 账号键 = `${匹配.partnerId}|${行.name}`;
+          const 已计划 = 待建账号.get(账号键);
+          if (已计划) {
+            plannedUsername = 已计划.username;
+          } else {
+            plannedUsername = 生成姓名登录名(行.name, 已用登录名);
+            待建账号.set(账号键, {
+              displayName: 行.name,
+              username: plannedUsername,
+              partnerName: 匹配.partnerName,
+            });
+          }
+        }
+      } else if (errors.length) {
+        action = "跳过";
+        skippedOther += 1;
+      } else {
+        const 现有 = await 查找现有体系证书(this.pool, 匹配.userId, 模板?.id || "");
+        if (现有) {
+          action = "更新";
+          willUpdate += 1;
+        } else {
+          action = "新增";
+          willCreate += 1;
+        }
+        matched += 1;
+      }
+      行结果.push({
+        ...行,
+        partnerId: 匹配.partnerId,
+        matchedPartnerName: 匹配.partnerName,
+        userId: 匹配.userId,
+        matchedMemberName: 匹配.userName,
+        templateId: 模板?.id || "",
+        templateCode: 模板?.templateCode || 模板编码(行.level, 行.directionCode, 行.isLegacy),
+        templateName: 模板?.templateName || 模板名称(行.level, 行.directionName, 行.isLegacy),
+        plannedUsername,
+        action,
+        errors,
+      });
+    }
+    willCreateAccounts = 待建账号.size;
+    return {
+      total: 解析.rows.length,
+      matched,
+      willCreate,
+      willUpdate,
+      willCreateAccounts,
+      skippedNoPartner,
+      skippedNoMember,
+      skippedOther,
+      sheetCount: 解析.sheetCount,
+      skippedSheets: 解析.skippedSheets,
+      plannedAccounts: [...待建账号.values()],
+      rows: [...行结果]
+        .sort((甲, 乙) => Number(甲.action === "跳过") - Number(乙.action === "跳过"))
+        .slice(0, 300),
+    };
+  }
+  async 执行认证体系表导入(
+    内容: Buffer,
+    actor: 组织操作人,
+    partnerIds?: string[],
+  ): Promise<认证体系导入结果> {
+    const 解析 = 解析认证体系工作簿(内容);
+    return this.事务(
+      async (db) => {
+        const 操作人 = await this.操作人(db, actor);
+        const 已用登录名 = await 载入已用登录名(db);
+        const 已见编号 = new Set<string>();
+        let created = 0;
+        let updated = 0;
+        let skipped = 0;
+        const createdAccounts: 认证体系导入结果["createdAccounts"] = [];
+        const errors: 认证体系导入结果["errors"] = [];
+        const 导入行 = [...解析.rows].sort(
+          (甲, 乙) =>
+            (甲.issuedOn || "").localeCompare(乙.issuedOn || "") || 甲.rowIndex - 乙.rowIndex,
+        );
+        for (const 行 of 导入行) {
+          await db.query("SAVEPOINT cert_import_row");
+          let 本行成功 = true;
+          try {
+            const 匹配 = await 匹配体系渠道成员(db, 行, partnerIds);
+            if (!匹配.partnerId) {
+              skipped += 1;
+              errors.push({ rowIndex: 行.rowIndex, sheetName: 行.sheetName, name: 行.name, message: "未匹配渠道商，已跳过。" });
+              continue;
+            }
+            if (行.dataError) {
+              skipped += 1;
+              errors.push({ rowIndex: 行.rowIndex, sheetName: 行.sheetName, name: 行.name, message: 行.dataError });
+              continue;
+            }
+            if (行.certificateNo) {
+              if (已见编号.has(行.certificateNo)) {
+                skipped += 1;
+                errors.push({ rowIndex: 行.rowIndex, sheetName: 行.sheetName, name: 行.name, message: "证书编号在文件内重复，已跳过。" });
+                continue;
+              }
+              已见编号.add(行.certificateNo);
+            }
+            if (!匹配.userId) {
+              const 非活跃 = await 查找非活跃渠道同名成员(db, 匹配.partnerId, 行.name);
+              if (非活跃) {
+                skipped += 1;
+                errors.push({
+                  rowIndex: 行.rowIndex,
+                  sheetName: 行.sheetName,
+                  name: 行.name,
+                  message: `同名成员「${非活跃.displayName}」已存在但未启用（账号：${非活跃.username}），请先恢复账号或人工处理。`,
+                });
+                continue;
+              }
+              const 新账号 = await 创建导入技术账号(
+                db,
+                匹配.partnerId,
+                匹配.partnerName,
+                行.name,
+                操作人,
+                actor,
+                已用登录名,
+              );
+              if (!新账号) {
+                skipped += 1;
+                errors.push({
+                  rowIndex: 行.rowIndex,
+                  sheetName: 行.sheetName,
+                  name: 行.name,
+                  message: "无法自动创建技术员工账号，已跳过。",
+                });
+                continue;
+              }
+              匹配.userId = 新账号.userId;
+              匹配.userName = 新账号.displayName;
+              if (新账号.initialPassword) {
+                createdAccounts.push({
+                  displayName: 新账号.displayName,
+                  username: 新账号.username,
+                  partnerName: 匹配.partnerName,
+                  initialPassword: 新账号.initialPassword,
+                });
+              }
+            }
+            const 模板 = await 创建或查找体系模板(db, 行, 操作人);
+            const 现有 = await 查找现有体系证书(db, 匹配.userId, 模板.id);
+            if (现有?.statusCode === "revoked") {
+              skipped += 1;
+              errors.push({ rowIndex: 行.rowIndex, sheetName: 行.sheetName, name: 行.name, message: "该证书已撤销，不自动恢复。" });
+              continue;
+            }
+            if (await 查找证书编号占用(db, 行.certificateNo, 匹配.userId)) {
+              skipped += 1;
+              errors.push({ rowIndex: 行.rowIndex, sheetName: 行.sheetName, name: 行.name, message: "证书编号已被其他成员使用。" });
+              continue;
+            }
+            const 状态 = 行.issueStatusCode === "pending_issue" ? "pending" : "active";
+            if (现有?.id) {
+              await db.query(
+                `UPDATE org.member_certifications
+                 SET certification_template_id=$2::uuid,certificate_no=$3,issuer_name=$4,
+                   issued_on=$5::date,expires_on=$6::date,status_code=$7,issue_status_code=$8,
+                   exam_written_score=$9,exam_interview_score=$10,issue_batch=$11,
+                   certification_region=$12,partner_id=$13::uuid,partner_name_snapshot=$14,
+                   source_code='excel_import',import_remark=$15,updated_at=now(),row_version=row_version+1
+                 WHERE id=$1::uuid`,
+                [
+                  现有.id,
+                  模板.id,
+                  行.certificateNo || null,
+                  模板.issuerName || "联软科技",
+                  行.issuedOn,
+                  行.expiresOn,
+                  状态,
+                  行.issueStatusCode,
+                  行.writtenScore,
+                  行.interviewScore,
+                  行.issueBatch || null,
+                  行.region || null,
+                  匹配.partnerId,
+                  匹配.partnerName,
+                  行.remark || null,
+                ],
+              );
+              await 审计(db, actor, 操作人, "certification.import_updated", 现有.id, { ...行, ...匹配 });
+              updated += 1;
+            } else {
+              const 新增结果 = await db.query<{ id: string }>(
+                `INSERT INTO org.member_certifications(
+                   user_id,certification_template_id,certificate_no,issuer_name,issued_on,expires_on,
+                   created_by_user_id,status_code,issue_status_code,exam_written_score,exam_interview_score,
+                   issue_batch,certification_region,partner_id,partner_name_snapshot,source_code,import_remark
+                 ) VALUES($1::uuid,$2::uuid,$3,$4,$5::date,$6::date,$7::uuid,$8,$9,$10,$11,$12,$13,$14::uuid,$15,'excel_import',$16)
+                 RETURNING id::text AS id`,
+                [
+                  匹配.userId,
+                  模板.id,
+                  行.certificateNo || null,
+                  模板.issuerName || "联软科技",
+                  行.issuedOn,
+                  行.expiresOn,
+                  操作人,
+                  状态,
+                  行.issueStatusCode,
+                  行.writtenScore,
+                  行.interviewScore,
+                  行.issueBatch || null,
+                  行.region || null,
+                  匹配.partnerId,
+                  匹配.partnerName,
+                  行.remark || null,
+                ],
+              );
+              await 审计(db, actor, 操作人, "certification.imported", 新增结果.rows[0]?.id || null, {
+                ...行,
+                ...匹配,
+              });
+              created += 1;
+            }
+          } catch (错误) {
+            本行成功 = false;
+            skipped += 1;
+            errors.push({
+              rowIndex: 行.rowIndex,
+              sheetName: 行.sheetName,
+              name: 行.name,
+              message: 错误 instanceof Error ? 错误.message : "导入失败。",
+            });
+          } finally {
+            if (本行成功) await db.query("RELEASE SAVEPOINT cert_import_row");
+            else await db.query("ROLLBACK TO SAVEPOINT cert_import_row");
+          }
+        }
+        return {
+          created,
+          updated,
+          skipped,
+          failed: errors.length,
+          errors: errors.slice(0, 500),
+          createdAccounts,
+        };
+      },
+      { serializable: true },
+    );
+  }
+  async 颁发证书(
+    userId: string,
+    input: Record<string, unknown>,
+    actor: 组织操作人,
+    partnerIds?: string[],
+  ) {
     const templateId = 标识(input, "certificationTemplateId");
     return this.事务(async (db) => {
       const 操作人 = await this.操作人(db, actor);
+      await 校验用户证书维护范围(db, userId, partnerIds);
       await 校验可颁发证书(db, userId, templateId);
+      const 模板 = await db.query<{ validityMonths: number | null; issuerName: string | null }>(
+        `SELECT validity_months AS "validityMonths",issuer_name AS "issuerName"
+         FROM org.certification_templates WHERE id=$1::uuid`,
+        [templateId],
+      );
+      const 颁发日期 = 可选日期(input, "issuedOn") || new Date().toISOString().slice(0, 10);
+      const 到期日期 =
+        可选日期(input, "expiresOn") ||
+        (模板.rows[0]?.validityMonths
+          ? 按月份增加日期(颁发日期, 模板.rows[0].validityMonths)
+          : "");
+      const 渠道 = await db.query<{ partnerId: string; partnerName: string }>(
+        `SELECT p.id::text AS "partnerId",p.partner_name AS "partnerName"
+         FROM channel.partner_members pm
+         JOIN channel.partners p ON p.id=pm.partner_id
+         WHERE pm.user_id=$1::uuid AND pm.status_code='active' AND pm.archived_at IS NULL
+         ORDER BY pm.is_primary DESC,pm.updated_at DESC LIMIT 1`,
+        [userId],
+      );
       const r = await db.query(
-        `INSERT INTO org.member_certifications(user_id,certification_template_id,certificate_no,issuer_name,issued_on,expires_on,created_by_user_id)
-         VALUES($1::uuid,$2::uuid,$3,$4,$5::date,$6::date,$7::uuid)
+        `INSERT INTO org.member_certifications(
+           user_id,certification_template_id,certificate_no,issuer_name,issued_on,expires_on,created_by_user_id,
+           issue_status_code,exam_written_score,exam_interview_score,issue_batch,certification_region,
+           partner_id,partner_name_snapshot,source_code,import_remark
+         ) VALUES($1::uuid,$2::uuid,$3,$4,$5::date,$6::date,$7::uuid,$8,$9,$10,$11,$12,$13::uuid,$14,$15,$16)
          RETURNING id::text,row_version AS "rowVersion"`,
         [
           userId,
           templateId,
           可选文本(input, "certificateNo"),
-          可选文本(input, "issuerName"),
-          日期(input, "issuedOn"),
-          可选日期(input, "expiresOn"),
+          可选文本(input, "issuerName") || 模板.rows[0]?.issuerName || null,
+          颁发日期,
+          到期日期 || null,
           操作人,
+          可选文本(input, "issueStatusCode") || "issued",
+          可选数字(input, "examWrittenScore"),
+          可选数字(input, "examInterviewScore"),
+          可选文本(input, "issueBatch"),
+          可选文本(input, "certificationRegion"),
+          可选文本(input, "partnerId") || 渠道.rows[0]?.partnerId || null,
+          可选文本(input, "partnerNameSnapshot") || 渠道.rows[0]?.partnerName || null,
+          可选文本(input, "sourceCode") || "manual",
+          可选文本(input, "importRemark"),
         ],
       );
       const 证书 = r.rows[0];
@@ -1679,19 +2334,44 @@ class PostgreSQL组织数据服务 implements 组织数据服务 {
       return 证书;
     });
   }
-  async 延期证书(id: string, input: Record<string, unknown>, actor: 组织操作人) {
-    return this.写入(
-      'UPDATE org.member_certifications SET expires_on=$1::date,updated_at=now(),row_version=row_version+1 WHERE id=$2::uuid AND status_code=\'active\' AND row_version=$3 RETURNING id::text,expires_on AS "expiresOn",row_version AS "rowVersion"',
-      [日期(input, "expiresOn"), id, 版本(input)],
-      actor,
-      "certification.extended",
-      id,
-    );
+  async 延期证书(
+    id: string,
+    input: Record<string, unknown>,
+    actor: 组织操作人,
+    partnerIds?: string[],
+  ) {
+    return this.事务(async (db) => {
+      const 当前 = await db.query<{ userId: string }>(
+        "SELECT user_id::text AS \"userId\" FROM org.member_certifications WHERE id=$1::uuid FOR UPDATE",
+        [id],
+      );
+      if (!当前.rows[0]) throw 冲突();
+      await 校验用户证书维护范围(db, 当前.rows[0].userId, partnerIds);
+      const r = await db.query(
+        'UPDATE org.member_certifications SET expires_on=$1::date,updated_at=now(),row_version=row_version+1 WHERE id=$2::uuid AND status_code=\'active\' AND row_version=$3 RETURNING id::text,expires_on AS "expiresOn",row_version AS "rowVersion"',
+        [日期(input, "expiresOn"), id, 版本(input)],
+      );
+      if (!r.rows[0]) throw 冲突();
+      const 操作人 = await this.操作人(db, actor);
+      await 审计(db, actor, 操作人, "certification.extended", id, r.rows[0]);
+      return r.rows[0];
+    });
   }
-  async 撤销证书(id: string, input: Record<string, unknown>, actor: 组织操作人) {
+  async 撤销证书(
+    id: string,
+    input: Record<string, unknown>,
+    actor: 组织操作人,
+    partnerIds?: string[],
+  ) {
     const reason = 文本(input, "reason");
     return this.事务(async (db) => {
       const 操作人 = await this.操作人(db, actor);
+      const 当前 = await db.query<{ userId: string }>(
+        "SELECT user_id::text AS \"userId\" FROM org.member_certifications WHERE id=$1::uuid FOR UPDATE",
+        [id],
+      );
+      if (!当前.rows[0]) throw 冲突();
+      await 校验用户证书维护范围(db, 当前.rows[0].userId, partnerIds);
       const r = await db.query(
         `UPDATE org.member_certifications SET status_code='revoked',revoke_reason=$1,revoked_at=now(),updated_at=now(),row_version=row_version+1
          WHERE id=$2::uuid AND status_code='active' AND row_version=$3
@@ -1702,6 +2382,137 @@ class PostgreSQL组织数据服务 implements 组织数据服务 {
       const 证书 = r.rows[0];
       await 审计(db, actor, 操作人, "certification.revoked", id, 证书);
       return 证书;
+    });
+  }
+  async 更新成员证书(
+    id: string,
+    input: Record<string, unknown>,
+    actor: 组织操作人,
+    partnerIds?: string[],
+  ) {
+    return this.事务(async (db) => {
+      const 当前结果 = await db.query<{
+        id: string;
+        userId: string;
+        certificationTemplateId: string;
+        certificateNo: string | null;
+        issuerName: string | null;
+        issuedOn: Date | string;
+        expiresOn: Date | string | null;
+        statusCode: string;
+        issueStatusCode: string;
+        examWrittenScore: number | null;
+        examInterviewScore: number | null;
+        issueBatch: string | null;
+        certificationRegion: string | null;
+        importRemark: string | null;
+        rowVersion: string;
+      }>(
+        `SELECT c.id::text AS id,c.user_id::text AS "userId",
+                c.certification_template_id::text AS "certificationTemplateId",
+                c.certificate_no AS "certificateNo",c.issuer_name AS "issuerName",
+                c.issued_on AS "issuedOn",c.expires_on AS "expiresOn",
+                c.status_code AS "statusCode",c.issue_status_code AS "issueStatusCode",
+                c.exam_written_score AS "examWrittenScore",
+                c.exam_interview_score AS "examInterviewScore",
+                c.issue_batch AS "issueBatch",c.certification_region AS "certificationRegion",
+                c.import_remark AS "importRemark",c.row_version::text AS "rowVersion"
+         FROM org.member_certifications c
+         WHERE c.id=$1::uuid FOR UPDATE OF c`,
+        [id],
+      );
+      const 当前 = 当前结果.rows[0];
+      if (!当前) throw 不存在("证书");
+      if (当前.statusCode === "revoked")
+        throw new 应用错误("V3_CERTIFICATION_REVOKED_EDIT", "已撤销证书不能编辑，请删除后重新颁发。", 409);
+      await 校验用户证书维护范围(db, 当前.userId, partnerIds);
+      const 模板Id = 可选文本(input, "certificationTemplateId") || 当前.certificationTemplateId;
+      const 模板 = await db.query<{ validityMonths: number | null; issuerName: string | null }>(
+        `SELECT validity_months AS "validityMonths",issuer_name AS "issuerName"
+         FROM org.certification_templates WHERE id=$1::uuid AND status_code='active'`,
+        [模板Id],
+      );
+      if (!模板.rows[0])
+        throw new 应用错误("V3_CERTIFICATION_TEMPLATE_INVALID", "证书模板不存在或已停用。", 409);
+      const 颁发日期 = 可选日期(input, "issuedOn") || 证书日期文本(当前.issuedOn);
+      if (!颁发日期)
+        throw new 应用错误("V3_CERTIFICATION_ISSUE_DATE_REQUIRED", "请填写颁发日期。", 400);
+      const 到期日期 =
+        可选日期(input, "expiresOn") ||
+        (模板.rows[0].validityMonths
+          ? 按月份增加日期(颁发日期, 模板.rows[0].validityMonths)
+          : "");
+      if (到期日期 && 到期日期 < 颁发日期)
+        throw new 应用错误("V3_CERTIFICATION_EXPIRY_INVALID", "到期日期不能早于颁发日期。", 400);
+      const 发证状态 = 可选文本(input, "issueStatusCode") || 当前.issueStatusCode || "issued";
+      const 状态 = 发证状态 === "pending_issue" ? "pending" : "active";
+      const r = await db.query(
+        `UPDATE org.member_certifications
+         SET certification_template_id=$2::uuid,certificate_no=$3,issuer_name=$4,
+             issued_on=$5::date,expires_on=$6::date,status_code=$7,issue_status_code=$8,
+             exam_written_score=$9,exam_interview_score=$10,issue_batch=$11,
+             certification_region=$12,import_remark=$13,updated_at=now(),row_version=row_version+1
+         WHERE id=$1::uuid AND row_version=$14
+         RETURNING id::text,row_version AS "rowVersion"`,
+        [
+          id,
+          模板Id,
+          可选文本(input, "certificateNo") || null,
+          可选文本(input, "issuerName") || 模板.rows[0].issuerName || 当前.issuerName,
+          颁发日期,
+          到期日期 || null,
+          状态,
+          发证状态,
+          可选数字(input, "examWrittenScore"),
+          可选数字(input, "examInterviewScore"),
+          可选文本(input, "issueBatch") || null,
+          可选文本(input, "certificationRegion") || null,
+          可选文本(input, "importRemark") || null,
+          版本(input) || 当前.rowVersion,
+        ],
+      );
+      if (!r.rows[0]) throw 冲突();
+      const 操作人 = await this.操作人(db, actor);
+      await 审计(db, actor, 操作人, "certification.updated", id, r.rows[0], 当前);
+      return r.rows[0];
+    });
+  }
+  async 删除成员证书(
+    id: string,
+    input: Record<string, unknown>,
+    actor: 组织操作人,
+    _partnerIds?: string[],
+  ) {
+    if (actor.role !== "superadmin")
+      throw new 应用错误("V3_CERTIFICATION_DELETE_FORBIDDEN", "只有超级管理员可以删除证书。", 403);
+    const 原因 = 可选文本(input, "reason");
+    if (!原因)
+      throw new 应用错误("V3_CERTIFICATION_DELETE_REASON_REQUIRED", "请填写删除原因。", 400);
+    if (原因.length > 500)
+      throw new 应用错误("V3_CERTIFICATION_DELETE_REASON_TOO_LONG", "删除原因不能超过 500 字。", 400);
+    return this.事务(async (db) => {
+      const 当前 = await db.query<Record<string, unknown>>(
+        `SELECT c.*,u.display_name AS "displayName",t.template_name AS "templateName"
+         FROM org.member_certifications c
+         JOIN iam.users u ON u.id=c.user_id
+         JOIN org.certification_templates t ON t.id=c.certification_template_id
+         WHERE c.id=$1::uuid FOR UPDATE OF c`,
+        [id],
+      );
+      if (!当前.rows[0]) throw 不存在("证书");
+      const 操作人 = await this.操作人(db, actor);
+      await db.query(
+        `UPDATE org.member_business_roles
+         SET certification_id=NULL,row_version=row_version+1
+         WHERE certification_id=$1::uuid`,
+        [id],
+      );
+      await db.query("DELETE FROM org.member_certifications WHERE id=$1::uuid", [id]);
+      await 审计(db, actor, 操作人, "certification.deleted", id, {
+        ...当前.rows[0],
+        删除原因: 原因,
+      });
+      return { deleted: true, id };
     });
   }
   async 统计未归集管理账号() {
@@ -4378,6 +5189,650 @@ async function 校验可颁发证书(db: PoolClient, userId: string, templateId:
     );
 }
 
+interface 证书产品引用 {
+  refType: "category" | "module" | "feature" | "hardware" | "package";
+  refId: string;
+}
+
+interface 已解析证书产品 extends 证书产品引用 {
+  code: string;
+  name: string;
+}
+
+interface 证书导入解析行 {
+  rowIndex: number;
+  userId: string;
+  username: string;
+  displayName: string;
+  partnerName: string;
+  templateId: string;
+  templateCode: string;
+  templateName: string;
+  templateIssuerName: string;
+  category: string;
+  issuedOn: string;
+  expiresOn: string;
+  certificateNo: string;
+  existingCertificationId: string;
+  action: "新增" | "更新期限";
+  errors: string[];
+}
+
+interface 体系模板行 {
+  id: string;
+  templateCode: string;
+  templateName: string;
+  issuerName: string;
+  validityMonths: number | null;
+  certificationProductName: string | null;
+}
+
+interface 体系匹配结果 {
+  partnerId: string;
+  partnerName: string;
+  userId: string;
+  userName: string;
+  errors: string[];
+}
+
+async function 匹配体系渠道成员(
+  db: Pick<Pool, "query"> | PoolClient,
+  行: 体系表证书行,
+  partnerIds?: string[],
+): Promise<体系匹配结果> {
+  const 结果: 体系匹配结果 = { partnerId: "", partnerName: "", userId: "", userName: "", errors: [] };
+  const 渠道名 = String(行.partnerName || "").trim();
+  if (!渠道名) {
+    结果.errors.push("渠道商名称为空。");
+    return 结果;
+  }
+  const 紧凑 = 渠道名.replace(/\s+/g, "");
+  const 宽松 = 渠道名.replace(/[\s（）()]/g, "");
+  const 渠道 = await db.query<{ id: string; partnerName: string }>(
+    `SELECT id::text AS id,partner_name AS "partnerName"
+     FROM channel.partners
+     WHERE status_code='active' AND deleted_at IS NULL
+       AND (regexp_replace(partner_name,'\\s+','','g')=$1
+            OR regexp_replace(partner_name,'[\\s（）()]','','g')=$2)
+       AND ($3::uuid[] IS NULL OR id=ANY($3::uuid[]))
+     ORDER BY partner_name LIMIT 5`,
+    [紧凑, 宽松, partnerIds && partnerIds.length ? partnerIds : null],
+  );
+  if (!渠道.rows.length) {
+    结果.errors.push(`未匹配渠道商「${渠道名}」。`);
+    return 结果;
+  }
+  if (渠道.rows.length > 1) {
+    结果.errors.push(`渠道商「${渠道名}」匹配到多个，无法确定。`);
+    return 结果;
+  }
+  const 渠道行 = 渠道.rows[0];
+  if (!渠道行) {
+    结果.errors.push(`未匹配渠道商「${渠道名}」。`);
+    return 结果;
+  }
+  结果.partnerId = 渠道行.id;
+  结果.partnerName = 渠道行.partnerName;
+
+  const 姓名 = String(行.name || "").trim();
+  const 姓名紧凑 = 姓名.replace(/\s+/g, "");
+  const 姓名宽松 = 姓名.replace(/[\s（）()]/g, "");
+  const 成员 = await db.query<{ id: string; displayName: string }>(
+    `SELECT u.id::text AS id,u.display_name AS "displayName"
+     FROM iam.users u
+     JOIN channel.partner_members pm ON pm.user_id=u.id
+     WHERE pm.partner_id=$1::uuid AND pm.status_code='active' AND pm.archived_at IS NULL
+       AND u.status_code='active'
+       AND (regexp_replace(u.display_name,'\\s+','','g')=$2
+            OR regexp_replace(u.display_name,'[\\s（）()]','','g')=$3)
+     ORDER BY u.display_name LIMIT 5`,
+    [结果.partnerId, 姓名紧凑, 姓名宽松],
+  );
+  if (!成员.rows.length) {
+    结果.errors.push(`未匹配渠道成员「${姓名}」。`);
+    return 结果;
+  }
+  if (成员.rows.length > 1) {
+    结果.errors.push(`成员「${姓名}」在渠道内匹配到多个，无法确定。`);
+    return 结果;
+  }
+  const 成员行 = 成员.rows[0];
+  if (!成员行) {
+    结果.errors.push(`未匹配渠道成员「${姓名}」。`);
+    return 结果;
+  }
+  结果.userId = 成员行.id;
+  结果.userName = 成员行.displayName;
+  return 结果;
+}
+
+async function 查找体系模板(
+  db: Pick<Pool, "query"> | PoolClient,
+  行: 体系表证书行,
+): Promise<体系模板行 | null> {
+  const 结果 = await db.query<体系模板行>(
+    `SELECT id::text AS id,template_code AS "templateCode",template_name AS "templateName",
+            COALESCE(issuer_name,'') AS "issuerName",validity_months AS "validityMonths",
+            certification_product_name AS "certificationProductName"
+     FROM org.certification_templates
+     WHERE status_code='active'
+       AND certification_family=$1
+       AND COALESCE(certification_level,'')=$2
+       AND COALESCE(direction_code,'')=$3
+       AND is_legacy=$4
+     ORDER BY created_at,id LIMIT 1`,
+    [行.family, 行.level, 行.directionCode, 行.isLegacy],
+  );
+  return 结果.rows[0] || null;
+}
+
+async function 查找非活跃渠道同名成员(
+  db: Pick<Pool, "query"> | PoolClient,
+  partnerId: string,
+  displayName: string,
+): Promise<{ username: string; displayName: string; userStatusCode: string; memberStatusCode: string } | null> {
+  const 姓名 = String(displayName || "").replace(/\s+/g, "").trim();
+  if (!姓名) return null;
+  const 结果 = await db.query<{
+    username: string;
+    displayName: string;
+    userStatusCode: string;
+    memberStatusCode: string;
+  }>(
+    `SELECT u.username::text AS username,u.display_name AS "displayName",
+            u.status_code AS "userStatusCode",pm.status_code AS "memberStatusCode"
+     FROM iam.users u
+     JOIN channel.partner_members pm ON pm.user_id=u.id
+     WHERE pm.partner_id=$1::uuid
+       AND (regexp_replace(u.display_name,'\\s+','','g')=$2
+            OR regexp_replace(u.display_name,'[\\s（）()]','','g')=$3)
+       AND (u.status_code <> 'active' OR pm.status_code <> 'active' OR pm.archived_at IS NOT NULL)
+     ORDER BY pm.updated_at DESC LIMIT 1`,
+    [partnerId, 姓名, 姓名.replace(/[（）()]/g, "")],
+  );
+  return 结果.rows[0] || null;
+}
+
+async function 创建导入技术账号(
+  db: PoolClient,
+  partnerId: string,
+  partnerName: string,
+  displayName: string,
+  操作人: string,
+  actor: 组织操作人,
+  已用登录名: Set<string>,
+): Promise<{ userId: string; username: string; displayName: string; initialPassword: string } | null> {
+  const 姓名 = String(displayName || "").replace(/\s+/g, "").trim();
+  if (!姓名) return null;
+
+  const 现有 = await db.query<{ id: string; username: string; displayName: string }>(
+    `SELECT u.id::text AS id,u.username::text AS username,u.display_name AS "displayName"
+     FROM iam.users u
+     JOIN channel.partner_members pm ON pm.user_id=u.id
+     WHERE pm.partner_id=$1::uuid AND pm.status_code='active' AND pm.archived_at IS NULL
+       AND u.status_code='active'
+       AND (regexp_replace(u.display_name,'\\s+','','g')=$2
+            OR regexp_replace(u.display_name,'[\\s（）()]','','g')=$3)
+     ORDER BY u.display_name LIMIT 1`,
+    [partnerId, 姓名, 姓名.replace(/[（）()]/g, "")],
+  );
+  if (现有.rows[0]) {
+    return {
+      userId: 现有.rows[0].id,
+      username: 现有.rows[0].username,
+      displayName: 现有.rows[0].displayName,
+      initialPassword: "",
+    };
+  }
+
+  const 渠道 = await db.query<{ regionId: string | null }>(
+    `SELECT region_id::text AS "regionId"
+     FROM channel.partners
+     WHERE id=$1::uuid AND status_code='active' AND deleted_at IS NULL`,
+    [partnerId],
+  );
+  if (!渠道.rows[0]) return null;
+
+  const username = 生成姓名登录名(姓名, 已用登录名);
+  const 初始密码 = `Lr${crypto.randomBytes(6).toString("base64url").replace(/[-_]/g, "").slice(0, 8)}`;
+  const 用户 = await db.query<{ id: string }>(
+    `INSERT INTO iam.users(username,display_name,status_code,phone,email,region_id,extra_json)
+     VALUES($1::citext,$2,'active',NULL,NULL,$3::uuid,$4::jsonb)
+     RETURNING id::text AS id`,
+    [
+      username,
+      姓名,
+      渠道.rows[0].regionId,
+      JSON.stringify({
+        role: "staff",
+        staffRole: "技术成员",
+        businessRoleCode: "channel_technical",
+        partnerId,
+        accountRole: "staff",
+        createdBy: "certificate-import",
+        source: "certificate_import",
+        mustChangePassword: true,
+      }),
+    ],
+  );
+  const userId = 用户.rows[0]?.id;
+  if (!userId) return null;
+
+  await db.query(
+    `INSERT INTO channel.partner_members(partner_id,user_id,member_role_code,status_code)
+     VALUES($1::uuid,$2::uuid,'staff','active')
+     ON CONFLICT (partner_id,user_id) DO UPDATE
+     SET member_role_code='staff',status_code='active',ended_at=NULL,
+         archived_at=NULL,archive_reason=NULL,updated_at=now(),
+         row_version=channel.partner_members.row_version+1`,
+    [partnerId, userId],
+  );
+  await db.query(
+    `INSERT INTO iam.password_credentials(user_id,password_hash,algorithm,must_change_password,changed_at)
+     VALUES($1::uuid,$2,'scrypt',true,now())
+     ON CONFLICT (user_id) DO UPDATE
+     SET password_hash=EXCLUDED.password_hash,algorithm='scrypt',
+         must_change_password=true,changed_at=now()`,
+    [userId, 创建密码散列(初始密码)],
+  );
+  await 审计(db, actor, 操作人, "certification.import_account_created", userId, {
+    displayName: 姓名,
+    username,
+    partnerId,
+    partnerName,
+  });
+  return { userId, username, displayName: 姓名, initialPassword: 初始密码 };
+}
+
+async function 载入已用登录名(
+  db: Pick<Pool, "query"> | PoolClient,
+): Promise<Set<string>> {
+  const 结果 = await db.query<{ username: string }>("SELECT username::text AS username FROM iam.users");
+  return new Set(结果.rows.map((行) => 行.username.toLowerCase()));
+}
+
+function 生成姓名登录名(姓名: string, 已用登录名: Set<string>): string {
+  const 全拼 = pinyin(姓名, { toneType: "none", type: "array", nonZh: "removed" })
+    .join("")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
+    .slice(0, 32);
+  const 基础 = 全拼 || `user${crypto.createHash("sha1").update(姓名).digest("hex").slice(0, 6)}`;
+  let 候选 = 基础;
+  for (let 序号 = 2; 已用登录名.has(候选.toLowerCase()); 序号 += 1) {
+    候选 = `${基础}${序号}`.slice(0, 40);
+  }
+  已用登录名.add(候选.toLowerCase());
+  return 候选;
+}
+
+async function 创建或查找体系模板(
+  db: Pick<Pool, "query"> | PoolClient,
+  行: 体系表证书行,
+  操作人: string,
+): Promise<体系模板行> {
+  const 已有 = await 查找体系模板(db, 行);
+  if (已有) return 已有;
+  const 结果 = await db.query<体系模板行>(
+    `INSERT INTO org.certification_templates(
+       template_code,template_name,category,issuer_name,validity_months,
+       certification_family,certification_level,direction_code,direction_name,
+       product_family,certification_product_name,is_legacy,created_by_user_id
+     ) VALUES($1,$2,$3,'联软科技',24,$4,$5,$6,$7,$8,$9,$10,$11::uuid)
+     ON CONFLICT (template_code) DO UPDATE SET
+       template_name=EXCLUDED.template_name,category=EXCLUDED.category,
+       certification_family=EXCLUDED.certification_family,
+       certification_level=EXCLUDED.certification_level,
+       direction_code=EXCLUDED.direction_code,direction_name=EXCLUDED.direction_name,
+       product_family=EXCLUDED.product_family,
+       certification_product_name=EXCLUDED.certification_product_name,
+       is_legacy=EXCLUDED.is_legacy,
+       updated_at=now(),row_version=org.certification_templates.row_version+1
+     RETURNING id::text AS id,template_code AS "templateCode",template_name AS "templateName",
+       COALESCE(issuer_name,'') AS "issuerName",validity_months AS "validityMonths",
+       certification_product_name AS "certificationProductName"`,
+    [
+      模板编码(行.level, 行.directionCode, 行.isLegacy),
+      模板名称(行.level, 行.directionName, 行.isLegacy),
+      体系模板类别(行),
+      行.family,
+      行.level,
+      行.directionCode,
+      行.directionName,
+      行.productFamily || null,
+      行.productName || null,
+      行.isLegacy,
+      操作人,
+    ],
+  );
+  return 结果.rows[0]!;
+}
+
+async function 查找现有体系证书(
+  db: Pick<Pool, "query"> | PoolClient,
+  userId: string,
+  templateId: string,
+): Promise<{
+  id: string;
+  userId: string;
+  statusCode: string;
+  certificateNo: string;
+  issuedOn: string;
+  expiresOn: string;
+} | null> {
+  const 字段 =
+    `id::text AS id,user_id::text AS "userId",status_code AS "statusCode",` +
+    `COALESCE(certificate_no,'') AS "certificateNo",` +
+    `COALESCE(issued_on::text,'') AS "issuedOn",COALESCE(expires_on::text,'') AS "expiresOn"`;
+  if (!templateId) return null;
+  const 结果 = await db.query<{
+    id: string;
+    userId: string;
+    statusCode: string;
+    certificateNo: string;
+    issuedOn: string;
+    expiresOn: string;
+  }>(
+    `SELECT ${字段}
+     FROM org.member_certifications
+     WHERE user_id=$1::uuid AND certification_template_id=$2::uuid
+       AND status_code IN ('active','pending','expired','revoked')
+     ORDER BY CASE status_code WHEN 'active' THEN 0 WHEN 'pending' THEN 1 WHEN 'revoked' THEN 2 ELSE 3 END,
+              issued_on DESC NULLS LAST,created_at DESC,id
+     LIMIT 1`,
+    [userId, templateId],
+  );
+  return 结果.rows[0] || null;
+}
+
+async function 查找证书编号占用(
+  db: Pick<Pool, "query"> | PoolClient,
+  certificateNo: string,
+  userId: string,
+): Promise<boolean> {
+  if (!certificateNo) return false;
+  const 结果 = await db.query(
+    `SELECT 1 FROM org.member_certifications
+     WHERE certificate_no=$1 AND user_id<>$2::uuid
+     LIMIT 1`,
+    [certificateNo, userId],
+  );
+  return 结果.rows.length > 0;
+}
+
+function 体系模板类别(行: 体系表证书行): string {
+  if (行.family === "after_sales") return "post_sales";
+  if (行.family === "pre_sales") return "pre_sales";
+  return "other";
+}
+
+const 证书类别集合 = new Set(["pre_sales", "post_sales", "product", "service", "other"]);
+
+function 读取证书类别(input: Record<string, unknown>, fallback = "other"): string {
+  const 类别 = 可选文本(input, "category") || fallback;
+  if (!证书类别集合.has(类别))
+    throw new 应用错误(
+      "ORG_CERTIFICATION_CATEGORY_INVALID",
+      "证书类别仅支持售前、售后、产品、服务和其他。",
+      400,
+    );
+  return 类别;
+}
+
+function 读取布尔值(
+  input: Record<string, unknown>,
+  key: string,
+  fallback = false,
+): boolean {
+  const 值 = input[key];
+  if (typeof 值 === "boolean") return 值;
+  if (值 === 1 || 值 === "1" || 值 === "true") return true;
+  if (值 === 0 || 值 === "0" || 值 === "false") return false;
+  return fallback;
+}
+
+function 读取模板方向(
+  input: Record<string, unknown>,
+  认证族: ReturnType<typeof 读取认证族>,
+  before?: Record<string, unknown>,
+): { code: string; name: string; productFamily: string; productName: string } {
+  const 方向编码 = 可选文本(input, "directionCode") || String(before?.direction_code || "");
+  const 方向名称 = 可选文本(input, "directionName") || String(before?.direction_name || "");
+  const 产品族 = 可选文本(input, "productFamily") || String(before?.product_family || "");
+  const 命中 = 方向列表(认证族).find(
+    (方向) =>
+      (方向编码 && 方向.code === 方向编码) ||
+      (方向名称 && 方向.name.toLowerCase() === 方向名称.toLowerCase()),
+  );
+  if (命中) return { ...命中, productName: 命中.productName || 产品族 };
+  return { code: 方向编码, name: 方向名称 || 方向编码, productFamily: 产品族, productName: 产品族 };
+}
+
+function 读取证书产品引用(input: Record<string, unknown>): 证书产品引用[] {
+  const 原始 = Array.isArray(input.products) ? input.products : input.productRefs;
+  if (!Array.isArray(原始)) return [];
+  const 去重 = new Map<string, 证书产品引用>();
+  for (const item of 原始) {
+    if (!item || typeof item !== "object") continue;
+    const 项 = item as Record<string, unknown>;
+    const refType = 可选文本(项, "refType") || 可选文本(项, "type") || "";
+    const refId = 可选文本(项, "refId") || 可选文本(项, "id") || "";
+    if (!["category", "module", "feature", "hardware", "package"].includes(refType)) continue;
+    if (!refId || refId.length > 120) continue;
+    去重.set(`${refType}:${refId}`, { refType: refType as 证书产品引用["refType"], refId });
+  }
+  return [...去重.values()];
+}
+
+async function 解析证书产品(
+  db: Pick<Pool, "query"> | PoolClient,
+  引用列表: 证书产品引用[],
+): Promise<已解析证书产品[]> {
+  if (!引用列表.length) return [];
+  const 表映射 = {
+    category: ["catalog.product_categories", "category_code", "category_name"],
+    module: ["catalog.product_modules", "module_code", "module_name"],
+    feature: ["catalog.product_features", "feature_code", "feature_name"],
+    hardware: ["catalog.hardware_products", "hardware_code", "hardware_name"],
+    package: ["catalog.product_packages", "package_code", "package_name"],
+  } as const;
+  const 结果: 已解析证书产品[] = [];
+  for (const 引用 of 引用列表) {
+    const [表, 编码列, 名称列] = 表映射[引用.refType];
+    const r = await db.query<{ id: string; code: string | null; name: string }>(
+      `SELECT id::text AS id,${编码列} AS code,${名称列} AS name FROM ${表}
+       WHERE (id::text=$1 OR ${编码列}=$1) AND status_code='active'`,
+      [引用.refId],
+    );
+    if (!r.rows[0])
+      throw new 应用错误(
+        "ORG_CERTIFICATION_PRODUCT_INVALID",
+        "证书绑定的产品不存在或已停用。",
+        409,
+      );
+    结果.push({
+      ...引用,
+      refId: r.rows[0].id,
+      code: r.rows[0].code || "",
+      name: r.rows[0].name,
+    });
+  }
+  return 结果;
+}
+
+async function 保存证书模板产品(
+  db: PoolClient,
+  templateId: string,
+  产品列表: 已解析证书产品[],
+): Promise<void> {
+  await db.query("DELETE FROM org.certification_template_products WHERE certification_template_id=$1::uuid", [
+    templateId,
+  ]);
+  for (const 产品 of 产品列表) {
+    await db.query(
+      `INSERT INTO org.certification_template_products(
+         certification_template_id,product_ref_type,product_ref_id,product_code,product_name
+       ) VALUES($1::uuid,$2,$3::uuid,$4,$5)`,
+      [templateId, 产品.refType, 产品.refId, 产品.code || null, 产品.name],
+    );
+  }
+}
+
+async function 校验用户证书维护范围(
+  db: Pick<Pool, "query"> | PoolClient,
+  userId: string,
+  partnerIds?: string[],
+): Promise<void> {
+  if (partnerIds === undefined) return;
+  if (!partnerIds.length)
+    throw new 应用错误("ORG_CERTIFICATION_SCOPE_EMPTY", "当前账号没有可维护的渠道范围。", 403);
+  const r = await db.query(
+    `SELECT 1 FROM channel.partner_members
+     WHERE user_id=$1::uuid AND partner_id=ANY($2::uuid[])
+       AND status_code='active' AND archived_at IS NULL LIMIT 1`,
+    [userId, partnerIds],
+  );
+  if (!r.rows[0])
+    throw new 应用错误("ORG_CERTIFICATION_SCOPE_FORBIDDEN", "不能维护本区域外成员的证书。", 403);
+}
+
+function 证书日期文本(value: unknown): string {
+  const 文本值 = String(value || "").trim();
+  if (!文本值) return "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(文本值))
+    throw new 应用错误("ORG_CERTIFICATION_DATE_INVALID", "证书日期必须使用 YYYY-MM-DD 格式。", 400);
+  return 文本值;
+}
+
+function 按月份增加日期(issueDate: string, months: number | null): string {
+  if (!months) return "";
+  const d = new Date(`${issueDate}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return "";
+  const day = d.getUTCDate();
+  d.setUTCDate(1);
+  d.setUTCMonth(d.getUTCMonth() + months);
+  const lastDay = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  d.setUTCDate(Math.min(day, lastDay));
+  return d.toISOString().slice(0, 10);
+}
+
+async function 解析证书导入数据(
+  db: Pick<Pool, "query"> | PoolClient,
+  rows: Record<string, unknown>[],
+  partnerIds: string[] | undefined,
+  forUpdate: boolean,
+): Promise<证书导入解析行[]> {
+  if (!rows.length) throw new 应用错误("ORG_CERT_IMPORT_EMPTY", "没有可导入的证书行。", 400);
+  if (rows.length > 1000)
+    throw new 应用错误("ORG_CERT_IMPORT_TOO_MANY", "单次最多导入 1000 行证书。", 400);
+  const 已见 = new Set<string>();
+  const 结果: 证书导入解析行[] = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    const raw = rows[index] || {};
+    const 行: 证书导入解析行 = {
+      rowIndex: index + 2,
+      userId: "",
+      username: 可选文本(raw, "username") || 可选文本(raw, "登录账号") || "",
+      displayName: "",
+      partnerName: "",
+      templateId: "",
+      templateCode: 可选文本(raw, "templateCode") || 可选文本(raw, "证书编码") || "",
+      templateName: 可选文本(raw, "templateName") || 可选文本(raw, "证书名称") || "",
+      templateIssuerName: "",
+      category: "other",
+      issuedOn: "",
+      expiresOn: "",
+      certificateNo: 可选文本(raw, "certificateNo") || 可选文本(raw, "证书编号") || "",
+      existingCertificationId: "",
+      action: "新增",
+      errors: [],
+    };
+    try {
+      if (!行.username) throw new Error("缺少登录账号。");
+      if (!行.templateCode && !行.templateName) throw new Error("缺少证书编码或证书名称。");
+      const 渠道编码 =
+        可选文本(raw, "partnerCode") ||
+        可选文本(raw, "渠道商编码") ||
+        可选文本(raw, "渠道商名称") ||
+        "";
+      const 用户 = await db.query<{
+        id: string;
+        username: string;
+        displayName: string;
+        partnerId: string;
+        partnerName: string;
+      }>(
+        `SELECT u.id::text AS id,u.username::text AS username,u.display_name AS "displayName",
+                p.id::text AS "partnerId",p.partner_name AS "partnerName"
+         FROM iam.users u
+         JOIN channel.partner_members pm ON pm.user_id=u.id
+         JOIN channel.partners p ON p.id=pm.partner_id
+         WHERE lower(u.username::text)=lower($1) AND u.status_code='active'
+           AND pm.status_code='active' AND pm.archived_at IS NULL AND p.status_code='active'
+           AND ($2='' OR p.v2_source_id=$2 OR p.partner_code=$2 OR p.id::text=$2 OR p.partner_name=$2)
+           AND ($3::uuid[] IS NULL OR p.id=ANY($3::uuid[]))
+         ORDER BY pm.is_primary DESC,pm.updated_at DESC LIMIT 1`,
+        [行.username, 渠道编码, partnerIds || null],
+      );
+      if (!用户.rows[0])
+        throw new Error("未找到该登录账号在当前区域范围内的有效渠道成员关系。");
+      行.userId = 用户.rows[0].id;
+      行.username = 用户.rows[0].username;
+      行.displayName = 用户.rows[0].displayName;
+      行.partnerName = 用户.rows[0].partnerName;
+
+      const 模板 = await db.query<{
+        id: string;
+        templateCode: string;
+        templateName: string;
+        category: string;
+        issuerName: string;
+        validityMonths: number | null;
+      }>(
+        `SELECT id::text AS id,template_code AS "templateCode",template_name AS "templateName",
+                category,issuer_name AS "issuerName",validity_months AS "validityMonths"
+         FROM org.certification_templates
+         WHERE status_code='active'
+           AND (($1<>'' AND template_code=$1) OR ($2<>'' AND template_name=$2))
+         ORDER BY CASE WHEN template_code=$1 THEN 0 ELSE 1 END LIMIT 1`,
+        [行.templateCode, 行.templateName],
+      );
+      if (!模板.rows[0]) throw new Error("证书模板不存在或已停用。");
+      行.templateId = 模板.rows[0].id;
+      行.templateCode = 模板.rows[0].templateCode;
+      行.templateName = 模板.rows[0].templateName;
+      行.templateIssuerName = 模板.rows[0].issuerName || "";
+      行.category = 模板.rows[0].category;
+
+      const 日期键 = `user:${行.userId}|template:${行.templateId}`;
+      if (已见.has(日期键)) throw new Error("同一文件内存在重复的成员和证书模板组合。");
+      已见.add(日期键);
+
+      行.issuedOn = 证书日期文本(raw.issuedOn || raw["颁发日期"]) || new Date().toISOString().slice(0, 10);
+      行.expiresOn =
+        证书日期文本(raw.expiresOn || raw["到期日期"]) ||
+        按月份增加日期(行.issuedOn, 模板.rows[0].validityMonths);
+      if (行.expiresOn && 行.expiresOn < 行.issuedOn)
+        throw new Error("到期日期不能早于颁发日期。");
+
+      const 现有 = await db.query<{ id: string }>(
+        `SELECT id::text AS id FROM org.member_certifications
+         WHERE user_id=$1::uuid AND certification_template_id=$2::uuid AND status_code='active'
+         ${forUpdate ? "FOR UPDATE" : ""} LIMIT 1`,
+        [行.userId, 行.templateId],
+      );
+      if (现有.rows[0]) {
+        行.existingCertificationId = 现有.rows[0].id;
+        行.action = "更新期限";
+      }
+    } catch (error) {
+      行.errors.push(error instanceof Error ? error.message : "证书导入行校验失败。");
+    }
+    结果.push(行);
+  }
+  return 结果;
+}
+
 interface 泛微OA候选输入 {
   externalSubject: string;
   externalUsername: string;
@@ -4646,6 +6101,13 @@ function 可选正整数(v: Record<string, unknown>, k: string) {
   if (v[k] === undefined || v[k] === null || v[k] === "") return null;
   const x = 整数(v, k);
   if (x < 1) throw new 应用错误("ORG_REQUEST_INVALID", `${k}必须大于零。`, 400);
+  return x;
+}
+
+function 可选数字(v: Record<string, unknown>, k: string): number | null {
+  if (v[k] === undefined || v[k] === null || v[k] === "") return null;
+  const x = Number(v[k]);
+  if (!Number.isFinite(x)) return null;
   return x;
 }
 const 数据范围资源代码 = [

@@ -1,21 +1,41 @@
 <script setup lang="ts">
 import { ElMessage } from "element-plus";
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
 import { 处理业务会话失效 } from "../../api/auth-client.js";
 import {
+  删除渠道商,
   查询阶段9全部,
   查询阶段9列表,
   type 渠道经营摘要,
   type 阶段9记录,
 } from "../../api/business-client.js";
-import type { 指标项 } from "../../components/war/types.js";
+import type { 快捷筛选组 as 快捷筛选组配置, 指标项 } from "../../components/war/types.js";
 import WarKpis from "../../components/war/WarKpis.vue";
 import WarLayout from "../../components/war/WarLayout.vue";
+import WarQuickFilter from "../../components/war/WarQuickFilter.vue";
 import WarRecordCard from "../../components/war/WarRecordCard.vue";
+import BusinessDeleteConfirmDialog from "../../components/业务删除确认弹窗.vue";
+import {
+  注册当前页面主操作,
+  注销当前页面主操作,
+} from "../../shared/actions/current-page-action.js";
+import {
+  下载列表CSV,
+  导出日期戳,
+  注册当前列表导出,
+  注销当前列表导出,
+} from "../../shared/export/current-list-export.js";
+import {
+  匹配快捷时间,
+  type 快捷时间范围值,
+  快捷时间选项列表,
+} from "../../shared/filters/quick-time-filter.js";
 import { 文本, 文本或, 日期文本, 渠道等级文本 } from "../../shared/format/business-format.js";
 import { 联系电话错误 } from "../../shared/format/phone.js";
+import { 可删除业务数据, 是超级管理员 } from "../../shared/permission/role.js";
+import { useSessionStore } from "../../stores/session.js";
 import { 清理有效上级编号, 渠道可作一级上级, 读取渠道分销层级 } from "./channel-level.js";
 import {
   保存渠道核心档案,
@@ -26,6 +46,7 @@ import {
 import { 匹配城市, type 城市检索项, 构建城市检索项 } from "./city-search.js";
 
 const 路由器 = useRouter();
+const 会话 = useSessionStore();
 const 加载中 = ref(false);
 const 错误 = ref("");
 const 渠道列表 = ref<阶段9记录[]>([]);
@@ -34,6 +55,15 @@ const 当前标签 = ref("全部");
 const 搜索词 = ref("");
 const 选中区域 = ref("全部区域");
 const 选中层级 = ref("全部层级");
+const 快捷大区 = ref("all");
+const 快捷合作环节 = ref("all");
+const 快捷活跃度 = ref("all");
+const 快捷业务能力 = ref("all");
+const 快捷时间范围 = ref<快捷时间范围值>("all");
+const 快捷时间开始 = ref("");
+const 快捷时间结束 = ref("");
+const 快捷渠道等级 = ref("all");
+const 快捷负责人 = ref("全部负责人");
 const 当前页码 = ref(1);
 const 每页条数 = 20;
 const 档案数据 = ref<Record<string, unknown>>({});
@@ -42,6 +72,11 @@ const 摘要加载中 = ref(false);
 const 新建弹窗打开 = ref(false);
 const 新建保存中 = ref(false);
 const 新建错误 = ref("");
+const 可删除业务 = computed(() => 可删除业务数据(会话.user));
+const 删除直接执行 = computed(() => 是超级管理员(会话.user));
+const 删除弹窗可见 = ref(false);
+const 删除目标 = ref<阶段9记录 | null>(null);
+const 删除提交中 = ref(false);
 
 const 新建表单 = reactive({
   name: "",
@@ -59,20 +94,26 @@ const 新建表单 = reactive({
   cooperationBackground: "",
   agencyBrandsText: "",
   typicalCustomersText: "",
+  mainIndustryText: "",
   customerIndustriesText: "",
   annualRevenue: "",
   employeeCount: "",
   socialInsuranceCount: "",
   invoiceCapability: "",
-  serviceAreasText: "",
+  serviceAreas: [] as string[],
   authorizedProductsText: "",
   qualificationsText: "",
 });
 
 const 城市选项 = ref<城市检索项[]>([]);
 const 城市选项加载失败 = ref(false);
+const 服务城市筛选 = ref("");
+const 顶栏新建操作 = { 文案: "新建渠道商", 执行: 打开新建渠道商 };
 const 当前城市是否标准 = computed(() =>
   城市选项.value.some((选项) => 选项.名称 === 新建表单.city.trim()),
+);
+const 服务城市选项 = computed(() =>
+  服务城市筛选.value ? 匹配城市(城市选项.value, 服务城市筛选.value) : 城市选项.value,
 );
 
 /** 合作环节自动更新数据源：成员证书、客户报备、成交订单。 */
@@ -326,9 +367,27 @@ const 当年金额 = computed(() =>
   当年订单.value.reduce((合计, 行) => 合计 + (Number(行.金额) || 0), 0),
 );
 
-/** 活跃度：产出一单为 1%，当年与去年同口径对比，封顶 100%。 */
-const 活跃度当年 = computed(() => Math.min(100, 当年订单.value.length));
-const 活跃度去年 = computed(() => Math.min(100, 去年订单.value.length));
+/** 活跃度：成交 1 单记 1 分，满分 10 分；优先使用服务端统一口径。 */
+const 活跃度满分 = computed(() => {
+  const 服务端值 = Number(摘要数据.value?.活跃度满分);
+  return Number.isFinite(服务端值) && 服务端值 > 0 ? 服务端值 : 10;
+});
+const 当年成交订单数 = computed(() => {
+  const 服务端值 = Number(摘要数据.value?.当年成交订单数);
+  return Number.isFinite(服务端值) ? 服务端值 : 当年订单.value.length;
+});
+const 去年成交订单数 = computed(() => {
+  const 服务端值 = Number(摘要数据.value?.去年成交订单数);
+  return Number.isFinite(服务端值) ? 服务端值 : 去年订单.value.length;
+});
+const 活跃度当年 = computed(() => {
+  const 服务端值 = Number(摘要数据.value?.活跃度份数);
+  return Number.isFinite(服务端值) ? 服务端值 : Math.min(活跃度满分.value, 当年成交订单数.value);
+});
+const 活跃度去年 = computed(() => {
+  const 服务端值 = Number(摘要数据.value?.去年活跃度份数);
+  return Number.isFinite(服务端值) ? 服务端值 : Math.min(活跃度满分.value, 去年成交订单数.value);
+});
 
 function 金额文本(金额: number): string {
   if (!Number.isFinite(金额) || 金额 <= 0) return "¥0";
@@ -481,11 +540,15 @@ function 证书数(row: 阶段9记录 | null | undefined): number {
   return Number.isFinite(值) && 值 > 0 ? 值 : 0;
 }
 
-function 合作状态文本(row: 阶段9记录 | null | undefined): string {
-  const 代码 = 文本(row?.状态, 字段(row, "status"));
-  if (代码 === "active") return "合作中";
-  if (代码 === "pending") return "待审批";
-  return 文本(row?.状态名称, 代码, "未知状态");
+function 合作环节徽标(row: 阶段9记录 | null | undefined): string {
+  return 文本(原始(row).cooperationStage);
+}
+
+function 合作环节色调(row: 阶段9记录 | null | undefined): "blue" | "green" | "gray" {
+  const 环节 = 合作环节徽标(row);
+  if (环节 === "运营中") return "green";
+  if (环节) return "blue";
+  return "gray";
 }
 
 function 联系电话(row: 阶段9记录 | null | undefined): string {
@@ -495,6 +558,107 @@ function 联系电话(row: 阶段9记录 | null | undefined): string {
 /** 区域取值兼容中文键与英文历史键，避免个别记录只带原始数据时漏进区域筛选。 */
 function 区域文本(row: 阶段9记录 | null | undefined): string {
   return 文本(row?.区域, 字段(row, "region"), 字段(row, "regionName"));
+}
+
+const 大区顺序 = ["大北区", "大东区", "大南区", "大西区"];
+const 大区映射: Record<string, string> = {
+  "上海区（非金）": "大东区",
+  浙赣区: "大东区",
+  江苏区: "大东区",
+  安徽区: "大东区",
+  晋冀区: "大北区",
+  "北区（政府企业）": "大北区",
+  "北区（政企企业）": "大北区",
+  山东区: "大北区",
+  东北区: "大北区",
+  河南区: "大北区",
+  广州区: "大南区",
+  湖南区: "大南区",
+  深圳区: "大南区",
+  湖北区: "大南区",
+  西区: "大西区",
+};
+
+function 大区文本(row: 阶段9记录 | null | undefined): string {
+  const 原始大区 = 文本(字段(row, "bigRegion", "big_region", "大区"));
+  if (大区顺序.includes(原始大区)) return 原始大区;
+  return 大区映射[区域文本(row)] || 原始大区;
+}
+
+function 经营摘要(row: 阶段9记录 | null | undefined): Record<string, unknown> {
+  const 摘要 = 原始(row).经营摘要;
+  return 摘要 && typeof 摘要 === "object" && !Array.isArray(摘要)
+    ? (摘要 as Record<string, unknown>)
+    : {};
+}
+
+function 行当年成交订单数(row: 阶段9记录 | null | undefined): number {
+  const 数值 = Number(经营摘要(row).当年成交订单数 || 0);
+  return Number.isFinite(数值) ? Math.max(0, 数值) : 0;
+}
+
+function 行当年成交金额(row: 阶段9记录 | null | undefined): number {
+  const 数值 = Number(经营摘要(row).当年成交金额 || 0);
+  return Number.isFinite(数值) ? Math.max(0, 数值) : 0;
+}
+
+function 行当年客单价(row: 阶段9记录 | null | undefined): number {
+  const 摘要值 = Number(经营摘要(row).当年客单价);
+  if (Number.isFinite(摘要值) && 摘要值 > 0) return 摘要值;
+  const 单数 = 行当年成交订单数(row);
+  return 单数 > 0 ? 行当年成交金额(row) / 单数 : 0;
+}
+
+function 行活跃度份数(row: 阶段9记录 | null | undefined): number {
+  const 摘要值 = Number(经营摘要(row).活跃度份数);
+  if (Number.isFinite(摘要值)) return Math.max(0, 摘要值);
+  return Math.min(10, 行当年成交订单数(row));
+}
+
+function 有效证书数(row: 阶段9记录 | null | undefined): number {
+  const 当前时间 = Date.now();
+  let 合计 = 0;
+  for (const 成员 of 成员列表(row)) {
+    const 证书列表 = Array.isArray(成员.certifications) ? 成员.certifications : [];
+    for (const 证书 of 证书列表) {
+      if (!证书 || typeof 证书 !== "object") continue;
+      const 记录 = 证书 as Record<string, unknown>;
+      if (文本(记录.statusCode) !== "active") continue;
+      const 到期 = 文本(记录.expiresOn);
+      if (到期) {
+        const 时间 = new Date(到期).getTime();
+        if (!Number.isNaN(时间) && 时间 < 当前时间) continue;
+      }
+      合计 += 1;
+    }
+  }
+  return 合计;
+}
+
+/** 行级技术服务商类型，只读当前列表行，不依赖当前选中渠道的档案数据。 */
+function 行技术服务商类型(row: 阶段9记录 | null | undefined): string {
+  const 代码 = 文本(原始(row).techServiceType).toLowerCase();
+  if (["full", "signed", "contract", "签约", "签约技术服务商"].includes(代码)) {
+    return "签约技术服务商";
+  }
+  if (["developing", "nominated", "nomination", "提名", "提名技术服务商"].includes(代码)) {
+    return "提名技术服务商";
+  }
+  return "非技术服务商";
+}
+
+function 合作环节名称(row: 阶段9记录 | null | undefined): string {
+  return 合作环节徽标(row) || "未开始";
+}
+
+function 活跃度匹配(份数: number, 档位: string): boolean {
+  if (档位 === "all") return true;
+  if (档位 === "0") return 份数 === 0;
+  if (档位 === "1-2") return 份数 >= 1 && 份数 <= 2;
+  if (档位 === "3-5") return 份数 >= 3 && 份数 <= 5;
+  if (档位 === "6-9") return 份数 >= 6 && 份数 <= 9;
+  if (档位 === "10") return 份数 >= 10;
+  return true;
 }
 
 /** 技术服务商类型只展示业务中文口径，历史空值统一归为“非技术服务商”。 */
@@ -513,6 +677,199 @@ const 区域选项 = computed(() =>
   [...new Set(渠道列表.value.map((row: 阶段9记录) => 区域文本(row)).filter(Boolean))].sort(),
 );
 const 层级选项 = ["一级渠道", "二级渠道", "未分级"];
+
+const 负责人选项 = computed(() =>
+  [...new Set(渠道列表.value.map((row: 阶段9记录) => 联系人(row)).filter(Boolean))].sort((左, 右) =>
+    左.localeCompare(右, "zh-CN"),
+  ),
+);
+
+const 快捷筛选组 = computed<快捷筛选组配置[]>(() => [
+  {
+    键: "渠道大区",
+    标签: "区域",
+    类型: "选项",
+    选项: [{ 标签: "全部区域", 值: "all" }, ...大区顺序.map((项) => ({ 标签: 项, 值: 项 }))],
+  },
+  {
+    键: "快捷合作环节",
+    标签: "合作环节",
+    类型: "选项",
+    选项: [
+      { 标签: "全部", 值: "all" },
+      { 标签: "未开始", 值: "未开始" },
+      { 标签: "初次拜访", 值: "初次拜访" },
+      { 标签: "统一培训", 值: "统一培训" },
+      { 标签: "客户开放（协同拜访）", 值: "客户开放（协同拜访）" },
+      { 标签: "技术认证情况", 值: "技术认证情况" },
+      { 标签: "商机报备情况", 值: "商机报备情况" },
+      { 标签: "首单合作成功", 值: "首单合作成功" },
+      { 标签: "运营中", 值: "运营中" },
+    ],
+  },
+  {
+    键: "快捷活跃度",
+    标签: "活跃度（当年）",
+    类型: "选项",
+    选项: [
+      { 标签: "全部", 值: "all" },
+      { 标签: "0 分", 值: "0" },
+      { 标签: "1-2 分", 值: "1-2" },
+      { 标签: "3-5 分", 值: "3-5" },
+      { 标签: "6-9 分", 值: "6-9" },
+      { 标签: "10 分（满分）", 值: "10" },
+    ],
+  },
+  {
+    键: "快捷业务能力",
+    标签: "业务能力",
+    类型: "选项",
+    选项: [
+      { 标签: "全部", 值: "all" },
+      { 标签: "签约技术服务商", 值: "签约技术服务商" },
+      { 标签: "提名技术服务商", 值: "提名技术服务商" },
+      { 标签: "非技术服务商", 值: "非技术服务商" },
+      { 标签: "当年有成交", 值: "当年有成交" },
+      { 标签: "客单价 ≥ 10 万", 值: "客单价 ≥ 10 万" },
+      { 标签: "原厂资质已认证", 值: "原厂资质已认证" },
+    ],
+  },
+  {
+    键: "快捷时间",
+    标签: "创建时间",
+    类型: "选项",
+    更多条件: true,
+    选项: 快捷时间选项列表.map((项) => ({ 标签: 项.标签, 值: 项.值 })),
+    自定义日期: true,
+    自定义开始键: "快捷时间开始",
+    自定义结束键: "快捷时间结束",
+  },
+  {
+    键: "渠道其他条件",
+    标签: "其他条件",
+    类型: "字段",
+    更多条件: true,
+    字段: [
+      {
+        键: "渠道区域",
+        标签: "具体区域",
+        选项: [
+          { 标签: "全部区域", 值: "全部区域" },
+          ...区域选项.value.map((项) => ({ 标签: 项, 值: 项 })),
+        ],
+      },
+      {
+        键: "渠道层级",
+        标签: "分销等级",
+        选项: [
+          { 标签: "全部层级", 值: "全部层级" },
+          ...层级选项.map((项) => ({ 标签: 项, 值: 项 })),
+        ],
+      },
+      {
+        键: "快捷渠道等级",
+        标签: "渠道等级",
+        选项: [
+          { 标签: "全部等级", 值: "all" },
+          { 标签: "核心渠道", 值: "lep" },
+          { 标签: "金牌", 值: "gold" },
+          { 标签: "钻石", 值: "diamond" },
+          { 标签: "行业总代", 值: "industry" },
+          { 标签: "银牌", 值: "silver" },
+          { 标签: "铜牌", 值: "bronze" },
+          { 标签: "未设置等级", 值: "none" },
+        ],
+      },
+      {
+        键: "快捷负责人",
+        标签: "负责人",
+        选项: [
+          { 标签: "全部负责人", 值: "全部负责人" },
+          ...负责人选项.value.map((项) => ({ 标签: 项, 值: 项 })),
+        ],
+      },
+    ],
+  },
+]);
+
+const 快捷筛选值 = computed<Record<string, string>>(() => ({
+  渠道大区: 快捷大区.value,
+  快捷合作环节: 快捷合作环节.value,
+  快捷活跃度: 快捷活跃度.value,
+  快捷业务能力: 快捷业务能力.value,
+  快捷时间: 快捷时间范围.value,
+  快捷时间开始: 快捷时间开始.value,
+  快捷时间结束: 快捷时间结束.value,
+  渠道区域: 选中区域.value,
+  渠道层级: 选中层级.value,
+  快捷渠道等级: 快捷渠道等级.value,
+  快捷负责人: 快捷负责人.value,
+}));
+
+function 处理快捷筛选更新(键: string, 值: string): void {
+  if (键 === "渠道大区") {
+    快捷大区.value = 值;
+    return;
+  }
+  if (键 === "快捷合作环节") {
+    快捷合作环节.value = 值;
+    return;
+  }
+  if (键 === "快捷活跃度") {
+    快捷活跃度.value = 值;
+    return;
+  }
+  if (键 === "快捷业务能力") {
+    快捷业务能力.value = 值;
+    return;
+  }
+  if (键 === "快捷时间") {
+    快捷时间范围.value = 值 as 快捷时间范围值;
+    if (值 !== "custom") {
+      快捷时间开始.value = "";
+      快捷时间结束.value = "";
+    }
+    return;
+  }
+  if (键 === "快捷时间开始") {
+    快捷时间开始.value = 值;
+    return;
+  }
+  if (键 === "快捷时间结束") {
+    快捷时间结束.value = 值;
+    return;
+  }
+  if (键 === "渠道区域") {
+    选中区域.value = 值;
+    return;
+  }
+  if (键 === "渠道层级") {
+    选中层级.value = 值;
+    return;
+  }
+  if (键 === "快捷渠道等级") {
+    快捷渠道等级.value = 值;
+    return;
+  }
+  if (键 === "快捷负责人") {
+    快捷负责人.value = 值;
+  }
+}
+
+function 重置快捷筛选(): void {
+  搜索词.value = "";
+  快捷大区.value = "all";
+  快捷合作环节.value = "all";
+  快捷活跃度.value = "all";
+  快捷业务能力.value = "all";
+  快捷时间范围.value = "all";
+  快捷时间开始.value = "";
+  快捷时间结束.value = "";
+  快捷渠道等级.value = "all";
+  快捷负责人.value = "全部负责人";
+  选中区域.value = "全部区域";
+  选中层级.value = "全部层级";
+}
 
 const 新建上级渠道选项 = computed(() => {
   const 区域 = 新建表单.region.trim();
@@ -547,6 +904,35 @@ const 过滤后列表 = computed(() => {
     列表 = 列表.filter((row) => 区域文本(row) === 选中区域.value);
   if (选中层级.value && 选中层级.value !== "全部层级")
     列表 = 列表.filter((row) => 分销层级文本(row) === 选中层级.value);
+  if (快捷大区.value !== "all") 列表 = 列表.filter((row) => 大区文本(row) === 快捷大区.value);
+  if (快捷合作环节.value !== "all")
+    列表 = 列表.filter((row) => 合作环节名称(row) === 快捷合作环节.value);
+  if (快捷活跃度.value !== "all")
+    列表 = 列表.filter((row) => 活跃度匹配(行活跃度份数(row), 快捷活跃度.value));
+  if (快捷业务能力.value !== "all") {
+    const 能力 = 快捷业务能力.value;
+    if (["签约技术服务商", "提名技术服务商", "非技术服务商"].includes(能力)) {
+      列表 = 列表.filter((row) => 行技术服务商类型(row) === 能力);
+    } else if (能力 === "当年有成交") {
+      列表 = 列表.filter((row) => 行当年成交订单数(row) > 0);
+    } else if (能力 === "客单价 ≥ 10 万") {
+      列表 = 列表.filter((row) => 行当年客单价(row) >= 100000);
+    } else if (能力 === "原厂资质已认证") {
+      列表 = 列表.filter((row) => 有效证书数(row) > 0);
+    }
+  }
+  if (快捷时间范围.value !== "all")
+    列表 = 列表.filter((row) =>
+      匹配快捷时间(row, 快捷时间范围.value, 快捷时间开始.value, 快捷时间结束.value, [
+        "创建时间",
+        "createdAt",
+        "created_at",
+      ]),
+    );
+  if (快捷渠道等级.value !== "all")
+    列表 = 列表.filter((row) => 合作级别代码(row) === 快捷渠道等级.value);
+  if (快捷负责人.value !== "全部负责人")
+    列表 = 列表.filter((row) => 联系人(row) === 快捷负责人.value);
   const 关键词 = 搜索词.value.trim().toLowerCase();
   if (!关键词) return 列表;
   return 列表.filter((row) =>
@@ -564,10 +950,50 @@ const 过滤后列表 = computed(() => {
   );
 });
 
+function 导出渠道当前列表() {
+  const 列表 = 过滤后列表.value;
+  if (!列表.length) {
+    ElMessage.warning("当前筛选条件下没有可导出的渠道商。");
+    return;
+  }
+  下载列表CSV(
+    `渠道商列表-${导出日期戳()}.csv`,
+    ["渠道商名称", "分销等级", "区域", "负责人", "合作环节", "成员数", "证书数", "渠道关系"],
+    列表.map((row) => [
+      文本或([row.标题, row.渠道名称], "未命名渠道商"),
+      等级文本(row),
+      区域文本(row),
+      联系人(row),
+      合作环节徽标(row) || "—",
+      成员列表(row).length,
+      证书数(row),
+      渠道关系摘要(row),
+    ]),
+  );
+  ElMessage.success(`已导出 ${列表.length} 条渠道商。`);
+}
+
 // 搜索或筛选条件变化后必须回到第一页，否则停留在旧页码会看到空列表，误判为检索失效。
-watch([搜索词, 当前标签, 选中区域, 选中层级], () => {
-  当前页码.value = 1;
-});
+watch(
+  [
+    搜索词,
+    当前标签,
+    选中区域,
+    选中层级,
+    快捷大区,
+    快捷合作环节,
+    快捷活跃度,
+    快捷业务能力,
+    快捷时间范围,
+    快捷时间开始,
+    快捷时间结束,
+    快捷渠道等级,
+    快捷负责人,
+  ],
+  () => {
+    当前页码.value = 1;
+  },
+);
 
 const 总页数 = computed(() => Math.max(1, Math.ceil(过滤后列表.value.length / 每页条数)));
 const 分页后列表 = computed(() => {
@@ -580,7 +1006,7 @@ const 当前渠道 = computed(
 );
 
 const 成员总数 = computed(() =>
-  渠道列表.value.reduce((合计, row) => 合计 + 成员列表(row).length, 0),
+  过滤后列表.value.reduce((合计, row) => 合计 + 成员列表(row).length, 0),
 );
 
 const 动态 = computed(() => {
@@ -597,7 +1023,7 @@ const 动态 = computed(() => {
 });
 
 const 指标 = computed<指标项[]>(() => {
-  const 列表 = 渠道列表.value;
+  const 列表 = 过滤后列表.value;
   const 核心 = 列表.filter((row) => 合作级别代码(row) === "lep").length;
   const 金牌 = 列表.filter((row) => 合作级别代码(row) === "gold").length;
   const 未分级 = 列表.filter((row) => 合作级别代码(row) === "none").length;
@@ -607,7 +1033,7 @@ const 指标 = computed<指标项[]>(() => {
       label: "渠道商总数",
       value: String(列表.length),
       unit: "家",
-      note: "当前数据范围内渠道商主档",
+      note: "当前筛选结果内渠道商主档",
     },
     { label: "核心渠道", value: String(核心), unit: "家", note: "核心渠道与一级渠道" },
     { label: "金牌渠道", value: String(金牌), unit: "家", note: "渠道等级为金牌" },
@@ -623,16 +1049,31 @@ const 指标 = computed<指标项[]>(() => {
       unit: "家",
       note: "已有渠道成员账号的渠道商",
     },
-    { label: "成员总数", value: String(成员总数.value), unit: "人", note: "按渠道成员记录汇总" },
+    {
+      label: "成员总数",
+      value: String(成员总数.value),
+      unit: "人",
+      note: "当前筛选结果内渠道成员记录汇总",
+    },
   ];
 });
 
 onMounted(() => {
+  注册当前页面主操作(顶栏新建操作);
+  注册当前列表导出(导出渠道当前列表);
   void 加载();
   void 加载城市选项();
 });
 
-watch(选中编号, (编号) => void 加载渠道详情(编号));
+onBeforeUnmount(() => {
+  注销当前页面主操作(顶栏新建操作);
+  注销当前列表导出(导出渠道当前列表);
+});
+
+watch(选中编号, (编号, 旧编号) => {
+  if (!编号 || 编号 === 旧编号) return;
+  void 加载渠道详情(编号);
+});
 watch([当前标签, 搜索词, 选中区域, 选中层级], () => {
   当前页码.value = 1;
 });
@@ -652,7 +1093,6 @@ async function 加载() {
     const 结果 = await 查询阶段9全部("partners");
     渠道列表.value = 结果.数据;
     选中编号.value = 渠道列表.value[0]?.id || "";
-    if (选中编号.value) await 加载渠道详情(选中编号.value);
   } catch (异常) {
     错误.value = 异常 instanceof Error ? 异常.message : "渠道商数据加载失败。";
   } finally {
@@ -689,12 +1129,13 @@ function 打开新建渠道商() {
     cooperationBackground: "",
     agencyBrandsText: "",
     typicalCustomersText: "",
+    mainIndustryText: "",
     customerIndustriesText: "",
     annualRevenue: "",
     employeeCount: "",
     socialInsuranceCount: "",
     invoiceCapability: "",
-    serviceAreasText: "",
+    serviceAreas: [],
     authorizedProductsText: "",
     qualificationsText: "",
   });
@@ -739,12 +1180,13 @@ async function 提交新建渠道商() {
       cooperationBackground: 新建表单.cooperationBackground.trim(),
       agencyBrands: 拆分新建列表(新建表单.agencyBrandsText),
       typicalCustomers: 拆分新建列表(新建表单.typicalCustomersText),
+      mainIndustry: 拆分新建列表(新建表单.mainIndustryText),
       customerIndustries: 拆分新建列表(新建表单.customerIndustriesText),
       annualRevenue: 新建表单.annualRevenue.trim(),
       employeeCount: 新建表单.employeeCount.trim(),
       socialInsuranceCount: 新建表单.socialInsuranceCount.trim(),
       invoiceCapability: 新建表单.invoiceCapability.trim(),
-      serviceAreas: 拆分新建列表(新建表单.serviceAreasText),
+      serviceAreas: 新建表单.serviceAreas,
       authorizedProducts: 拆分新建列表(新建表单.authorizedProductsText),
       qualifications: 拆分新建列表(新建表单.qualificationsText),
     });
@@ -778,8 +1220,27 @@ function 拆分新建列表(值: string): string[] {
     .filter(Boolean);
 }
 
-function 打开资质审核() {
-  路由器.push("/admin/partners/qualification-review");
+function 打开删除(row?: 阶段9记录 | null) {
+  if (!可删除业务.value || !row) return;
+  删除目标.value = row;
+  删除弹窗可见.value = true;
+}
+
+async function 确认删除(原因: string) {
+  const 记录 = 删除目标.value;
+  if (!记录 || 删除提交中.value) return;
+  删除提交中.value = true;
+  try {
+    const 结果 = await 删除渠道商(记录.id, 原因);
+    ElMessage.success(结果.提示);
+    删除弹窗可见.value = false;
+    删除目标.value = null;
+    if (结果.操作模式 === "direct") await 加载();
+  } catch (异常) {
+    ElMessage.error(异常 instanceof Error ? 异常.message : "渠道商删除失败。");
+  } finally {
+    删除提交中.value = false;
+  }
 }
 
 function 切换页码(页码: number) {
@@ -788,25 +1249,22 @@ function 切换页码(页码: number) {
 </script>
 
 <template>
-  <div class="vui war-artboard 渠道商页">
+  <div class="vui war-artboard 渠道商页 含快捷筛选">
     <WarKpis :items="指标" :加载中="加载中" />
+    <WarQuickFilter
+      v-model:搜索词="搜索词"
+      搜索占位="搜索渠道商名称、区域、联系人或级别"
+      :组="快捷筛选组"
+      :值="快捷筛选值"
+      说明="活跃度按当年成交 1 单记 1 分、满分 10 分；业务能力含技术服务商、当年成交、客单价与原厂资质。"
+      :页签="标签列表"
+      :当前页签="当前标签"
+      @更新="处理快捷筛选更新"
+      @重置="重置快捷筛选"
+      @切换页签="当前标签 = $event"
+    />
 
-    <WarLayout
-      v-model="搜索词"
-      list-title="渠道商列表"
-      :list-count="String(过滤后列表.length)"
-      search-placeholder="搜索渠道商名称、区域、联系人或级别"
-      :tabs="标签列表"
-      :active-tab="当前标签"
-      :动态="动态"
-      :区域列表="区域选项"
-      :选中区域="选中区域"
-      :层级列表="层级选项"
-      :选中层级="选中层级"
-      @update:选中区域="选中区域 = $event"
-      @update:选中层级="选中层级 = $event"
-      @切换标签="当前标签 = $event"
-    >
+    <WarLayout 仅列表 list-title="渠道商列表" :list-count="String(过滤后列表.length)" :动态="动态">
       <template #list>
         <div v-if="加载中" class="war-empty">正在加载渠道商数据…</div>
         <div v-else-if="错误" class="war-empty">{{ 错误 }}</div>
@@ -824,8 +1282,8 @@ function 切换页码(页码: number) {
               .filter(Boolean)
               .join(' · ')
           "
-          :badge="合作状态文本(row)"
-          :tone="等级色调(row)"
+          :badge="合作环节徽标(row)"
+          :tone="合作环节色调(row)"
           :owner="
             成员列表(row).length
               ? `${成员列表(row).length} 人 / ${证书数(row)} 项证书`
@@ -869,13 +1327,17 @@ function 切换页码(页码: number) {
               </span>
             </div>
             <div class="center-actions">
-              <button type="button" class="button primary" @click="打开新建渠道商">
-                新建渠道商
-              </button>
-              <button type="button" class="button" @click="打开资质审核">渠道资质审核</button>
               <button type="button" class="button" @click="打开档案(当前渠道)">渠道核心档案</button>
               <button v-if="!关联只读" type="button" class="button" @click="打开成员(当前渠道)">
                 成员维护
+              </button>
+              <button
+                v-if="可删除业务"
+                type="button"
+                class="button danger"
+                @click="打开删除(当前渠道)"
+              >
+                {{ 删除直接执行 ? "删除渠道商" : "申请删除渠道商" }}
               </button>
             </div>
           </div>
@@ -930,8 +1392,7 @@ function 切换页码(页码: number) {
             <section class="panel 通栏面板">
               <header class="panel-head">
                 <div>
-                  <h2>渠道运营指标</h2>
-                  <p>活跃度、业务能力与原厂资质按当前渠道实时计算</p>
+                  <h2>渠道评分</h2>
                 </div>
               </header>
               <div class="panel-body">
@@ -939,36 +1400,22 @@ function 切换页码(页码: number) {
                   <div class="摘要卡">
                     <span>活跃度（当年）</span>
                     <div class="metric-value">
-                      <strong>{{ 活跃度当年 }}%</strong>
+                      <strong>{{ 活跃度当年 }} 分</strong>
                     </div>
-                    <small>
-                      当年 {{ 当年订单.length }} 单 · 去年 {{ 活跃度去年 }}%（{{ 去年订单.length }}
-                      单）
-                    </small>
                   </div>
                   <div class="摘要卡">
                     <span>业务能力 · 客单价（当年）</span>
                     <div class="metric-value">
                       <strong>{{ 客单价文本 }}</strong>
                     </div>
-                    <small>当年成交 {{ 当年订单.length }} 单 · 合计 {{ 金额文本(当年金额) }}</small>
                   </div>
                   <div class="摘要卡">
                     <span>原厂资质（当前）</span>
                     <div class="metric-value">
                       <strong>{{ 资质汇总.总数 }} 张 · 等级分 {{ 资质汇总.等级分 }}</strong>
                     </div>
-                    <small>
-                      售前 {{ 资质汇总.售前 }} · 售后 {{ 资质汇总.售后 }} · 其他 {{ 资质汇总.其他 }}
-                    </small>
                   </div>
                 </div>
-                <p class="war-note">
-                  指标口径：活跃度按当年成交订单数计（1 单 = 1%，上限
-                  100%），历史对比展示去年同口径； 客单价 = 当年成交金额 ÷
-                  当年成交单数；原厂资质按渠道成员有效证书统计， 证书等级按模板名称中的初级 / 中级 /
-                  高级（专家）折算 1 / 2 / 3 分。
-                </p>
               </div>
             </section>
 
@@ -1103,7 +1550,11 @@ function 切换页码(页码: number) {
                     <p>{{ 或未维护(档案字段(当前渠道, "typicalCustomers")) }}</p>
                   </div>
                   <div>
-                    <span>客户行业</span>
+                    <span>主要行业</span>
+                    <p>{{ 或未维护(档案列表文本(当前渠道, "mainIndustry")) }}</p>
+                  </div>
+                  <div>
+                    <span>主要客户或行业</span>
                     <p>{{ 或未维护(档案列表文本(当前渠道, "customerIndustries")) }}</p>
                   </div>
                 </div>
@@ -1227,6 +1678,15 @@ function 切换页码(页码: number) {
         </article>
       </template>
     </WarLayout>
+
+    <BusinessDeleteConfirmDialog
+      v-model="删除弹窗可见"
+      业务类型="渠道商"
+      :业务名称="文本或([删除目标?.标题, 删除目标?.渠道名称], '未命名渠道商')"
+      :直接删除="删除直接执行"
+      :提交中="删除提交中"
+      @确认="确认删除"
+    />
 
     <Teleport to="body">
       <div v-if="新建弹窗打开" class="vui 新建渠道遮罩" @click.self="关闭新建渠道商">
@@ -1419,11 +1879,24 @@ function 切换页码(页码: number) {
                     />
                   </label>
                   <label>
-                    <span>服务区域</span>
-                    <textarea
-                      v-model="新建表单.serviceAreasText"
-                      placeholder="多个区域用顿号分隔"
-                    />
+                    <span>服务区域（标准地市）</span>
+                    <el-select
+                      v-model="新建表单.serviceAreas"
+                      multiple
+                      filterable
+                      collapse-tags
+                      collapse-tags-tooltip
+                      :filter-method="(查询: string) => (服务城市筛选 = 查询)"
+                      placeholder="搜索并选择标准地市，可多选"
+                    >
+                      <el-option
+                        v-for="城市 in 服务城市选项"
+                        :key="城市.名称"
+                        :label="城市.名称"
+                        :value="城市.名称"
+                      />
+                    </el-select>
+                    <small>支持中文、全拼或首字母检索，已包含直辖市。</small>
                   </label>
                   <label>
                     <span>代理品牌</span>
@@ -1440,10 +1913,17 @@ function 切换页码(页码: number) {
                     />
                   </label>
                   <label>
-                    <span>客户行业</span>
+                    <span>主要行业</span>
+                    <textarea
+                      v-model="新建表单.mainIndustryText"
+                      placeholder="制造业、金融、医疗等"
+                    />
+                  </label>
+                  <label>
+                    <span>主要客户或行业</span>
                     <textarea
                       v-model="新建表单.customerIndustriesText"
-                      placeholder="金融、制造业、医疗等"
+                      placeholder="主要客户群体或行业，多个值用顿号分隔"
                     />
                   </label>
                   <label>
@@ -1820,7 +2300,7 @@ function 切换页码(页码: number) {
 
 .城市选项 small,
 .城市自定义提示 {
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 12px;
 }
 
@@ -1964,7 +2444,7 @@ function 切换页码(页码: number) {
 .新建表单网格 select:disabled,
 .新建表单网格 textarea:disabled {
   background: #f6f8fb;
-  color: #8391a5;
+  color: #5f6f84;
 }
 
 .新建表单网格 .全宽 {
@@ -2005,7 +2485,7 @@ function 切换页码(页码: number) {
   border: 1px solid #d5e2f0;
   border-radius: 8px;
   background: #fff;
-  color: #4f6178;
+  color: #40536b;
   font: inherit;
   font-size: 11px;
   font-weight: 700;

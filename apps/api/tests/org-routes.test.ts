@@ -123,6 +123,31 @@ function 创建服务(): 组织数据服务 {
     查询成员业务角色: async () => ({ items: [] }),
     指派成员业务角色: async () => ({}),
     结束成员业务角色: async () => ({}),
+    读取证书伙伴范围: async () => [],
+    查询证书导入行: async () => ({ total: 0, valid: 0, invalid: 0, rows: [] }),
+    执行证书导入: async () => ({ success: 0, created: 0, updated: 0, failed: 0, errors: [] }),
+    预览认证体系表: async () => ({
+      total: 0,
+      matched: 0,
+      willCreate: 0,
+      willUpdate: 0,
+      willCreateAccounts: 0,
+      skippedNoPartner: 0,
+      skippedNoMember: 0,
+      skippedOther: 0,
+      sheetCount: 0,
+      skippedSheets: [],
+      plannedAccounts: [],
+      rows: [],
+    }),
+    执行认证体系表导入: async () => ({
+      created: 0,
+      updated: 0,
+      skipped: 0,
+      failed: 0,
+      errors: [],
+      createdAccounts: [],
+    }),
     查询证书模板: async () => ({ items: [] }),
     新建证书模板: async () => ({}),
     更新证书模板: async () => ({}),
@@ -130,6 +155,8 @@ function 创建服务(): 组织数据服务 {
     颁发证书: async () => ({}),
     延期证书: async () => ({}),
     撤销证书: async () => ({}),
+    更新成员证书: async () => ({}),
+    删除成员证书: async () => ({ deleted: true, id: "cert" }),
     同步管理账号: async () => ({
       superadmin: 1,
       regionManager: 0,
@@ -1281,5 +1308,31 @@ describe("组织架构路由", () => {
       .set("Idempotency-Key", "wecom-identity-correct-readonly")
       .send(内容)
       .expect(403);
+  });
+
+  it("证书导入预检和证书报表读取使用证书维护权限", async () => {
+    const 服务 = 创建服务();
+    const 预览 = vi.fn(async () => ({ total: 1, valid: 1, invalid: 0, rows: [] }));
+    const 查询证书 = vi.fn(async () => ({ items: [] }));
+    服务.查询证书导入行 = 预览;
+    服务.查询成员证书 = 查询证书;
+    const app = 创建应用({
+      env: {
+        ...基础环境,
+        V3_ORGANIZATION_ENABLED: "true",
+        V3_ORGANIZATION_WRITE_ENABLED: "true",
+      },
+      orgService: 服务,
+    });
+    const cookie = await 登录Cookie(app, "org_admin");
+    const rows = [{ username: "partner_staff", templateCode: "CERT-PRE-01" }];
+    await request(app)
+      .post("/api/org/member-certifications/import/preview")
+      .set("Cookie", cookie)
+      .send({ rows })
+      .expect(200);
+    expect(预览).toHaveBeenCalledWith(rows, undefined);
+    await request(app).get("/api/org/member-certifications").set("Cookie", cookie).expect(200);
+    expect(查询证书).toHaveBeenCalledWith(undefined, {});
   });
 });

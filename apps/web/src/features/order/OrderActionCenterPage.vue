@@ -901,11 +901,12 @@ function 时间(value: unknown): string {
                 <dd>{{ 字段(订单, "assignedStaffName") || "未指派" }}</dd>
               </div>
               <div v-if="管理端角色">
-                <dt>负责区管</dt>
+                <dt>指定审批区管</dt>
                 <dd>
                   {{
+                    姓名(字段(订单, "assignedRegionManagerName")) ||
                     姓名(字段(订单, "regionConfirmedByName", "regionConfirmedByUsername")) ||
-                    "未确认"
+                    "未指定"
                   }}
                 </dd>
               </div>

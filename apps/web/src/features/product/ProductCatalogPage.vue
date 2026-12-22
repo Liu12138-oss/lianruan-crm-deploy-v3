@@ -119,6 +119,28 @@ function 可空数字(值: unknown): number | null {
   return Number.isFinite(数值) ? 数值 : null;
 }
 
+/** 产品目录只读摘要：展示每个区域真实配置的一级/二级渠道折扣，不暴露给渠道用户。 */
+function 区域折扣摘要(功能: 功能产品): string {
+  const 覆盖列表 = (功能.regionPriceOverrides || []).filter((覆盖) => 覆盖.enabled !== false);
+  const 百分比 = (值: number | null | undefined): string => {
+    const 数值 = Number(值);
+    if (!Number.isFinite(数值)) return "—";
+    return `${数值.toFixed(2).replace(/\.?0+$/, "")}%`;
+  };
+  const 片段 = 覆盖列表.map((覆盖) => {
+    const 区域 =
+      (覆盖.regions?.length ? 覆盖.regions : [覆盖.region]).filter(Boolean).join("、") ||
+      "未指定区域";
+    const 一级 = 覆盖.priceRatioPrimary ?? 功能.priceRatioPrimary ?? 100;
+    const 二级 = 覆盖.priceRatioSecondary ?? 功能.priceRatioSecondary ?? 110;
+    return `${区域} 一级${百分比(一级)} / 二级${百分比(二级)}`;
+  });
+  if (!片段.length) return "";
+  return 片段.length > 2
+    ? `${片段.slice(0, 2).join("；")}；另 ${片段.length - 2} 个区域`
+    : 片段.join("；");
+}
+
 /** 兼容 V2 迁移数据：数字、单个价格对象和档位数组都转换为可编辑档位。 */
 function 历史价格档位(值: unknown, 层级?: "primary" | "secondary"): 阶梯表单[] {
   if (值 === null || 值 === undefined || 值 === "") return [];
@@ -1152,6 +1174,13 @@ void 工作量映射数;
                   {{ 金额文本(功能.priceFixed) }}<small>/{{ 文本(功能.unit, "套") }}</small>
                 </strong>
               </div>
+              <p
+                v-if="内部管理员 && 区域折扣摘要(功能)"
+                class="区域折扣摘要"
+                :title="`区域折扣：${区域折扣摘要(功能)}`"
+              >
+                区域折扣：{{ 区域折扣摘要(功能) }}
+              </p>
               <div v-if="可维护" class="目录卡操作" @click.stop>
                 <button type="button" class="link" @click="打开功能弹窗(功能)">编辑</button>
                 <button
@@ -1378,6 +1407,13 @@ void 工作量映射数;
                   {{ 金额文本(功能.priceFixed) }}<small>/{{ 文本(功能.unit, "套") }}</small>
                 </strong>
               </div>
+              <p
+                v-if="区域折扣摘要(功能)"
+                class="区域折扣摘要"
+                :title="`区域折扣：${区域折扣摘要(功能)}`"
+              >
+                区域折扣：{{ 区域折扣摘要(功能) }}
+              </p>
               <div v-if="可维护" class="目录卡操作">
                 <button type="button" class="link" @click="打开功能弹窗(功能)">编辑</button>
                 <button
@@ -2525,7 +2561,7 @@ void 工作量映射数;
 
 .目录卡编码 {
   margin: 3px 0 0;
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 10px;
 }
 
@@ -2606,7 +2642,7 @@ void 工作量映射数;
 }
 
 .价格主 small {
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
   font-weight: 400;
 }
@@ -2614,6 +2650,18 @@ void 工作量映射数;
 .价格档 {
   color: #3d5b7d;
   font-size: 11px;
+}
+
+.区域折扣摘要 {
+  margin: 0;
+  padding: 7px 9px;
+  border-left: 3px solid #2f69ed;
+  border-radius: 6px;
+  background: #eef4ff;
+  color: #35557d;
+  font-size: 11px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 
 .目录分区 {

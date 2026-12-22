@@ -28,7 +28,7 @@ describe("R40 渠道端目录去价格、新建入口与订单总价落位", () 
     expect(渠道布局).toContain('{ 文案: "新建商机", 目标: "/partner/opportunity/new" }');
     expect(渠道布局).toContain('{ 文案: "新建报价", 目标: "/partner/quote/new" }');
     expect(渠道布局).toContain('{ 名称: "报价管理", 路径: "/partner/quote" }');
-    expect(渠道布局).toContain('class="v2-顶部主操作"');
+    expect(渠道布局).toContain('class="v2-顶部主操作 v2-顶部操作槽"');
   });
 
   it("渠道端新建商机使用新 UI 专用表单，不再落到通用工作区页面", async () => {

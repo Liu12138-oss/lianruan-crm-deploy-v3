@@ -46,7 +46,8 @@
  * 只让工作台画板自身承担唯一纵向滚动，父级内容区保持不滚动，避免 1366×768 下出现双滚动条。
  */
 .vui.war-artboard.工作台页 {
-  grid-template-rows: 96px auto !important;
+  /* 首行包含指标标题与 96px 指标卡，必须由内容撑高，不能固定为 96px 覆盖下方面板。 */
+  grid-template-rows: auto auto !important;
   overflow-x: hidden !important;
   overflow-y: auto !important;
   scrollbar-gutter: stable;
@@ -305,4 +306,9 @@
   overflow-y: auto !important;
   overflow-x: hidden !important;
   padding-right: 4px;
+}
+
+/* 新增全宽快捷筛选条：仅在接入快捷筛选的四个业务页面增加第三行，不影响其他画板页面。 */
+.vui.war-artboard.含快捷筛选 {
+  grid-template-rows: 96px auto minmax(0, 1fr) !important;
 }

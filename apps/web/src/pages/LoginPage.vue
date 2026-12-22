@@ -13,6 +13,9 @@ const 提交中 = computed(() => 会话.loading);
 const 单点兜底提示 = computed(() =>
   当前路由.query.ssoFallback === "1" ? "单点登录未完成，请使用账号密码登录。" : "",
 );
+const 用户名变更提示 = computed(() =>
+  当前路由.query.reason === "username_changed" ? "登录用户名已修改，请使用新用户名重新登录。" : "",
+);
 
 async function 提交登录() {
   await 会话.登录系统(表单.username, 表单.password);
@@ -35,7 +38,7 @@ async function 提交登录() {
     <section class="login-card">
       <div class="login-logo">
         <div class="logo-icon">🛡️</div>
-        <h1>联软渠道管理平台</h1>
+        <h1>联软CRM系统</h1>
         <p>统一登录入口</p>
       </div>
 
@@ -71,6 +74,7 @@ async function 提交登录() {
           </span>
         </label>
         <p v-if="单点兜底提示" class="错误提示">{{ 单点兜底提示 }}</p>
+        <p v-if="用户名变更提示" class="错误提示">{{ 用户名变更提示 }}</p>
         <p v-if="会话.errorMessage" class="错误提示">{{ 会话.errorMessage }}</p>
         <button class="btn btn-primary login-submit" type="submit" :disabled="提交中">
           <span>{{ 提交中 ? "登录中..." : "登 录" }}</span>

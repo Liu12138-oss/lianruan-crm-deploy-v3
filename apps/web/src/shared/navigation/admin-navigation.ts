@@ -1,6 +1,8 @@
 import type { 登录用户 } from "../../api/auth-client.js";
 import { 可访问管理配置 } from "../permission/role.js";
 
+const 情况感知启用 = import.meta.env.VITE_SITUATION_AWARENESS_ENABLED === "true";
+
 export interface 顶部导航子项 {
   名称: string;
   路径: string;
@@ -17,7 +19,12 @@ export interface 顶部导航项 {
 }
 
 export const 管理端顶部导航: 顶部导航项[] = [
-  { 名称: "业务全景", 简称: "业务全景", 路径: "/admin/platform-admin", 权限: "superadmin" },
+  {
+    名称: 情况感知启用 ? "态势感知" : "经营总揽",
+    简称: 情况感知启用 ? "态势感知" : "经营总揽",
+    路径: "/admin/platform-admin",
+    权限: "all_admin",
+  },
   { 名称: "工作台", 简称: "工作台", 路径: "/admin/dashboard", 权限: "all_admin" },
   { 名称: "客户管理", 简称: "客户", 路径: "/admin/registration", 权限: "all_admin" },
   { 名称: "线索管理", 简称: "线索", 路径: "/admin/leads", 权限: "all_admin" },
@@ -54,6 +61,11 @@ export const 管理端顶部导航: 顶部导航项[] = [
         描述: "证书模板、员工持证、延期、撤销和到期风险。",
       },
       {
+        名称: "证书报表",
+        路径: "/admin/certification-report",
+        描述: "按区域、渠道商、证书分类和产品统计持证与到期风险。",
+      },
+      {
         名称: "审核与业务规则",
         路径: "/admin/admin-review",
         描述: "客户报备、渠道商、成员账号和订单审批入口。",
@@ -72,6 +84,21 @@ export const 管理端顶部导航: 顶部导航项[] = [
         名称: "开放接口",
         路径: "/admin/openapi-integration",
         描述: "OpenAPI 客户端、密钥、IP 白名单和资源范围。",
+      },
+      {
+        名称: "业务事件外发",
+        路径: "/admin/webhook-integration",
+        描述: "客户、报备、商机与订单事件、目标、试发和投递状态。",
+      },
+      {
+        名称: "MCP 接入",
+        路径: "/admin/mcp-integration",
+        描述: "受控只读 MCP 服务、工具目录、权限边界和调用审计摘要。",
+      },
+      {
+        名称: "内部 CRM 同步",
+        路径: "/admin/internal-crm-sync",
+        描述: "客户报备与商机审批通过后的内部 CRM 同步、区管映射和失败重试。",
       },
       {
         名称: "工作量配置",

@@ -5,7 +5,7 @@ import { useRoute, useRouter } from "vue-router";
 
 import { 更新商机, 查询阶段9列表, type 阶段9记录 } from "../../api/business-client.js";
 import { use外壳前缀 } from "../../shared/navigation/shell-prefix.js";
-import { 商机阶段文案, 映射商机阶段 } from "../../shared/stages/opportunity-stage.js";
+import { 商机阶段展示文案, 映射商机阶段 } from "../../shared/stages/opportunity-stage.js";
 
 interface 跟进记录 {
   id: string;
@@ -181,7 +181,11 @@ function 主标题(row: 阶段9记录 | null): string {
 }
 
 function 商机阶段名称(商机: 阶段9记录): string {
-  return 商机阶段文案(映射商机阶段(字段(商机, "stage", "stageCode"), 商机.状态, 商机.状态名称));
+  return 商机阶段展示文案(
+    映射商机阶段(字段(商机, "stage", "stageCode"), 商机.状态, 商机.状态名称),
+    字段(商机, "rawStageName", "raw_stage_name", "stageName"),
+    商机.状态名称,
+  );
 }
 
 function 组合文本(...values: string[]): string {

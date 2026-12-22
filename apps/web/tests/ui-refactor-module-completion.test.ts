@@ -51,6 +51,8 @@ describe("UI 重构模块补齐", () => {
     expect(产品目录).toContain('aria-label="生效区域"');
     expect(产品目录).toContain("multiple");
     expect(产品目录).toContain("同步区域覆盖(覆盖)");
+    expect(产品目录).toContain("区域折扣摘要");
+    expect(产品目录).toContain("区域折扣：");
     expect(证书风险).toContain("证书模板");
     expect(证书风险).toContain("30 天内到期");
     expect(消息设置).toContain("消息渠道配置");
@@ -82,7 +84,7 @@ describe("UI 重构模块补齐", () => {
       读取("src/shared/navigation/admin-navigation.ts"),
     ]);
 
-    // 管理配置功能统一挂在顶部「配置」一级菜单的二级菜单里，不再放在业务全景页。
+    // 管理配置功能统一挂在顶部「配置」一级菜单的二级菜单里，不再放在经营总揽页。
     for (const 路径 of [
       "/admin/organization",
       "/admin/certifications",
@@ -178,6 +180,9 @@ describe("UI 重构模块补齐", () => {
     // 顶栏通知单条已读必须调用服务端；组织页新建区域管理员必须能选择负责区域。
     expect(顶栏动作).toContain("await 标记统一消息已读(item.id)");
     expect(组织页).toContain("负责区域");
+    expect(组织页).toContain("新建用户区域分组");
+    expect(组织页).toContain("新建用户全部区域");
+    expect(组织页).not.toContain("当前大区区域");
   });
 
   it("新建用户只渲染一套区域字段，渠道档案统一使用成立时间", async () => {

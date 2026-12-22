@@ -139,6 +139,16 @@ if [ "${current_version}" = "${TARGET_VERSION}" ]; then
 fi
 
 mkdir -p "${backup_dir}" "${release_dir}/compose" "${release_dir}/config/nginx" "${release_dir}/scripts" "${release_dir}/runtime"
+if [ "$(id -u)" = "0" ]; then
+  mkdir -p \
+    "${install_root}/data/uploads/order-preapproval" \
+    "${install_root}/data/uploads/order-contract-attachments" \
+    "${install_root}/data/uploads/registration-attachments" \
+    "${install_root}/data/uploads/opportunity-followup-attachments"
+  chown 1000:1000 "${install_root}/data/uploads"
+  chmod 755 "${install_root}/data/uploads"
+  chown -R 1000:1000 "${install_root}/data/uploads"
+fi
 echo "创建数据库与业务文件备份。"
 run_compose exec -T postgres pg_dump -U lianruan_app -d lianruan_crm_v3 > "${backup_dir}/postgres.sql"
 for data_name in uploads exports; do

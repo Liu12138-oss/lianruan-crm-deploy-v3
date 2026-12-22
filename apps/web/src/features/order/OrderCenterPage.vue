@@ -1,34 +1,49 @@
 <script setup lang="ts">
 import { ElMessage } from "element-plus";
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
 import {
   下载订单合同附件,
+  删除订单,
   查询阶段9全部,
   type 订单合同附件,
   type 阶段9记录,
 } from "../../api/business-client.js";
 import { 导出业务数据 } from "../../api/business-import-client.js";
-import type { 指标项 } from "../../components/war/types.js";
+import type { 快捷筛选组 as 快捷筛选组配置, 指标项 } from "../../components/war/types.js";
 import WarKpis from "../../components/war/WarKpis.vue";
 import WarLayout from "../../components/war/WarLayout.vue";
+import WarQuickFilter from "../../components/war/WarQuickFilter.vue";
 import WarRecordCard from "../../components/war/WarRecordCard.vue";
+import BusinessDeleteConfirmDialog from "../../components/业务删除确认弹窗.vue";
 import { 业务类型名称, 记录业务类型 } from "../../shared/business/business-type.js";
+import { 注册当前列表导出, 注销当前列表导出 } from "../../shared/export/current-list-export.js";
+import {
+  匹配快捷时间,
+  type 快捷时间范围值,
+  快捷时间选项列表,
+} from "../../shared/filters/quick-time-filter.js";
 import {
   取数,
   文本,
   文本或,
   日期文本,
   日期时间文本,
+  概览金额,
   订单状态文本,
   金额文本,
 } from "../../shared/format/business-format.js";
 import { use外壳前缀 } from "../../shared/navigation/shell-prefix.js";
-import { 判断平台角色, 是内部管理员 } from "../../shared/permission/role.js";
+import {
+  判断平台角色,
+  可删除业务数据,
+  是内部管理员,
+  是超级管理员,
+} from "../../shared/permission/role.js";
 import { useSessionStore } from "../../stores/session.js";
 import QuoteProfitPanel from "../quote/QuoteProfitPanel.vue";
-import { 订单匹配列表分区 } from "./order-list-filter.js";
+import { 成交订单状态, 订单匹配列表分区, 订单阶段筛选分组 } from "./order-list-filter.js";
 import { 计算订单审批进度 } from "./order-progress.js";
 
 const 路由器 = useRouter();
@@ -43,10 +58,20 @@ const 选中编号 = ref("");
 const 当前标签 = ref(路由.query.filter === "completed" ? "已完成" : "全部");
 const 搜索词 = ref("");
 const 选中区域 = ref("全部区域");
+const 选中产品大类 = ref("全部大类");
 const 选中排序 = ref("创建时间新→旧");
+const 快捷订单阶段 = ref("all");
+const 快捷时间范围 = ref<快捷时间范围值>("all");
+const 快捷时间开始 = ref("");
+const 快捷时间结束 = ref("");
+const 快捷报价类型 = ref("全部报价类型");
+const 快捷负责人 = ref("全部负责人");
 const 当前页码 = ref(1);
 const 每页条数 = 20;
 const 导出中 = ref(false);
+const 删除弹窗可见 = ref(false);
+const 删除目标 = ref<阶段9记录 | null>(null);
+const 删除提交中 = ref(false);
 
 const 标签列表 = ["全部", "待我处理", "已完成"];
 const 排序选项 = ["创建时间新→旧", "创建时间旧→新", "金额高→低", "金额低→高"];
@@ -65,6 +90,21 @@ function 明细(row: 阶段9记录 | null | undefined): Array<Record<string, unk
   return Array.isArray(项) ? (项 as Array<Record<string, unknown>>) : [];
 }
 
+/** 产品大类来自订单明细关联的产品目录；无法识别分类的历史明细归入「未归类」。 */
+function 订单产品大类(row: 阶段9记录 | null | undefined): string[] {
+  const 全部明细 = 明细(row);
+  if (!全部明细.length) return [];
+  const 大类 = 全部明细.flatMap((项) => {
+    const 多分类 = Array.isArray(项.categoryNames)
+      ? 项.categoryNames.map((名称) => 文本(名称)).filter(Boolean)
+      : [];
+    const 单分类 = 文本(项.categoryName);
+    return [...多分类, ...(单分类 ? [单分类] : [])];
+  });
+  const 唯一大类 = [...new Set(大类)];
+  return 唯一大类.length ? 唯一大类 : ["未归类"];
+}
+
 function 历史(row: 阶段9记录 | null | undefined): Array<Record<string, unknown>> {
   const 项 = 原始(row).statusHistory;
   return Array.isArray(项) ? (项 as Array<Record<string, unknown>>) : [];
@@ -77,6 +117,26 @@ function 合同附件(row: 阶段9记录 | null | undefined): 订单合同附件
 
 function 状态码(row: 阶段9记录 | null | undefined): string {
   return 文本(row?.状态, 字段(row, "status"));
+}
+
+const 快捷订单阶段选项 = [
+  "待一级确认",
+  "一级已确认",
+  "待区管确认",
+  "待超管确认",
+  "已确认",
+  "处理中",
+  "已发货",
+  "已完成",
+  "已退回",
+  "已驳回",
+  "已取消",
+];
+
+const 可删除订单状态 = new Set(["draft", "rejected", "primary_rejected"]);
+
+function 可删除订单(row: 阶段9记录 | null | undefined): boolean {
+  return 可删除业务.value && 可删除订单状态.has(状态码(row));
 }
 
 function 订单报价类型代码(row: 阶段9记录 | null | undefined): string {
@@ -166,6 +226,141 @@ const 区域选项 = computed(() =>
   [...new Set(订单列表.value.map((row: 阶段9记录) => 文本(row.区域)).filter(Boolean))].sort(),
 );
 
+const 产品大类选项 = computed(() =>
+  [...new Set(订单列表.value.flatMap((row) => 订单产品大类(row)))].sort((左, 右) =>
+    左.localeCompare(右, "zh-CN"),
+  ),
+);
+
+const 负责人选项 = computed(() =>
+  [
+    ...new Set(订单列表.value.map((row: 阶段9记录) => 文本(row.负责人, "未指派")).filter(Boolean)),
+  ].sort((左, 右) => 左.localeCompare(右, "zh-CN")),
+);
+
+const 快捷筛选组 = computed<快捷筛选组配置[]>(() => [
+  {
+    键: "订单阶段",
+    标签: "订单阶段",
+    类型: "选项",
+    选项: [
+      { 标签: "全部", 值: "all" },
+      ...快捷订单阶段选项.map((阶段) => ({ 标签: 阶段, 值: 阶段 })),
+    ],
+  },
+  {
+    键: "快捷时间",
+    标签: "创建时间",
+    类型: "选项",
+    选项: 快捷时间选项列表.map((项) => ({ 标签: 项.标签, 值: 项.值 })),
+    自定义日期: true,
+    自定义开始键: "快捷时间开始",
+    自定义结束键: "快捷时间结束",
+  },
+  {
+    键: "订单条件",
+    标签: "区域 / 产品",
+    类型: "字段",
+    整行: true,
+    字段: [
+      {
+        键: "订单区域",
+        标签: "所属区域",
+        选项: [
+          { 标签: "全部区域", 值: "全部区域" },
+          ...区域选项.value.map((项) => ({ 标签: 项, 值: 项 })),
+        ],
+      },
+      {
+        键: "订单产品大类",
+        标签: "产品大类",
+        选项: [
+          { 标签: "全部大类", 值: "全部大类" },
+          ...产品大类选项.value.map((项) => ({ 标签: 项, 值: 项 })),
+        ],
+      },
+      {
+        键: "快捷报价类型",
+        标签: "报价类型",
+        选项: [
+          { 标签: "全部报价类型", 值: "全部报价类型" },
+          { 标签: "标准产品报价", 值: "标准产品报价" },
+          { 标签: "渠道分销产品报价", 值: "渠道分销产品报价" },
+        ],
+      },
+      {
+        键: "快捷负责人",
+        标签: "负责人",
+        选项: [
+          { 标签: "全部负责人", 值: "全部负责人" },
+          ...负责人选项.value.map((项) => ({ 标签: 项, 值: 项 })),
+        ],
+      },
+    ],
+  },
+]);
+
+const 快捷筛选值 = computed<Record<string, string>>(() => ({
+  订单阶段: 快捷订单阶段.value,
+  快捷时间: 快捷时间范围.value,
+  快捷时间开始: 快捷时间开始.value,
+  快捷时间结束: 快捷时间结束.value,
+  订单区域: 选中区域.value,
+  订单产品大类: 选中产品大类.value,
+  快捷报价类型: 快捷报价类型.value,
+  快捷负责人: 快捷负责人.value,
+}));
+
+function 处理快捷筛选更新(键: string, 值: string): void {
+  if (键 === "订单阶段") {
+    快捷订单阶段.value = 值;
+    return;
+  }
+  if (键 === "快捷时间") {
+    快捷时间范围.value = 值 as 快捷时间范围值;
+    if (值 !== "custom") {
+      快捷时间开始.value = "";
+      快捷时间结束.value = "";
+    }
+    return;
+  }
+  if (键 === "快捷时间开始") {
+    快捷时间开始.value = 值;
+    return;
+  }
+  if (键 === "快捷时间结束") {
+    快捷时间结束.value = 值;
+    return;
+  }
+  if (键 === "订单区域") {
+    选中区域.value = 值;
+    return;
+  }
+  if (键 === "订单产品大类") {
+    选中产品大类.value = 值;
+    return;
+  }
+  if (键 === "快捷报价类型") {
+    快捷报价类型.value = 值;
+    return;
+  }
+  if (键 === "快捷负责人") {
+    快捷负责人.value = 值;
+  }
+}
+
+function 重置快捷筛选(): void {
+  搜索词.value = "";
+  快捷订单阶段.value = "all";
+  选中区域.value = "全部区域";
+  选中产品大类.value = "全部大类";
+  快捷报价类型.value = "全部报价类型";
+  快捷负责人.value = "全部负责人";
+  快捷时间范围.value = "all";
+  快捷时间开始.value = "";
+  快捷时间结束.value = "";
+}
+
 function 时间排序值(row: 阶段9记录): number {
   const 时间 = new Date(文本(row.创建时间, row.更新时间));
   return Number.isNaN(时间.getTime()) ? 0 : 时间.getTime();
@@ -197,6 +392,22 @@ const 过滤后列表 = computed(() => {
   }
   if (选中区域.value && 选中区域.value !== "全部区域")
     列表 = 列表.filter((row) => 文本(row.区域) === 选中区域.value);
+  if (选中产品大类.value && 选中产品大类.value !== "全部大类")
+    列表 = 列表.filter((row) => 订单产品大类(row).includes(选中产品大类.value));
+  if (快捷订单阶段.value !== "all")
+    列表 = 列表.filter((row) => 订单阶段筛选分组(状态码(row)) === 快捷订单阶段.value);
+  if (快捷时间范围.value !== "all")
+    列表 = 列表.filter((row) =>
+      匹配快捷时间(row, 快捷时间范围.value, 快捷时间开始.value, 快捷时间结束.value, [
+        "创建时间",
+        "createdAt",
+        "created_at",
+      ]),
+    );
+  if (快捷报价类型.value !== "全部报价类型")
+    列表 = 列表.filter((row) => 订单报价类型名称(row) === 快捷报价类型.value);
+  if (快捷负责人.value !== "全部负责人")
+    列表 = 列表.filter((row) => 文本(row.负责人, "未指派") === 快捷负责人.value);
   const 关键词 = 搜索词.value.trim().toLowerCase();
   if (关键词) {
     列表 = 列表.filter((row) =>
@@ -210,6 +421,7 @@ const 过滤后列表 = computed(() => {
         字段(row, "preRegionOrderNo", "pre_region_order_no"),
         字段(row, "businessTypeName"),
         字段(row, "linkedProductOrderIds"),
+        ...订单产品大类(row),
       ]
         .filter(Boolean)
         .some((值) => String(值).toLowerCase().includes(关键词)),
@@ -232,7 +444,10 @@ const 分页后列表 = computed(() => {
   return 过滤后列表.value.slice(起点, 起点 + 每页条数);
 });
 
-watch([当前标签, 搜索词, 选中区域, 选中排序], () => {
+watch([当前标签, 搜索词, 选中区域, 选中产品大类, 选中排序], () => {
+  当前页码.value = 1;
+});
+watch([快捷订单阶段, 快捷时间范围, 快捷时间开始, 快捷时间结束, 快捷报价类型, 快捷负责人], () => {
   当前页码.value = 1;
 });
 
@@ -255,6 +470,8 @@ watch(分页后列表, (列表) => {
 
 /** 内部收益核算与区域审批信息只对内部管理员（超管 / 区管）展示，渠道端不返回内部字段。 */
 const 内部管理员 = computed(() => 是内部管理员(会话.user));
+const 可删除业务 = computed(() => 可删除业务数据(会话.user));
+const 删除直接执行 = computed(() => 是超级管理员(会话.user));
 const 当前订单是渠道用户 = computed(() => !内部管理员.value);
 const 当前订单是标准报价 = computed(() => 是标准报价订单(当前订单.value));
 /** 订单接口已返回姓名；这里仅做空值与首尾空白归一，避免渠道端再读取管理账号目录。 */
@@ -368,10 +585,14 @@ const 动态 = computed(() => {
 });
 
 const 指标 = computed<指标项[]>(() => {
-  const 列表 = 订单列表.value;
+  const 列表 = 过滤后列表.value;
   const 计数 = (状态集合: string[]) => 列表.filter((row) => 状态集合.includes(状态码(row))).length;
+  const 累计成交金额 = 列表
+    .filter((row) => 成交订单状态.has(状态码(row)))
+    .reduce((合计, row) => 合计 + (Number(row.金额) || 0), 0);
+  const 成交金额 = 概览金额(累计成交金额);
   return [
-    { label: "订单总数", value: String(列表.length), unit: "笔", note: "当前数据范围内订单" },
+    { label: "订单总数", value: String(列表.length), unit: "笔", note: "当前筛选结果内订单" },
     {
       label: "待一级确认",
       value: String(计数(["pending", "pending_primary_confirm"])),
@@ -390,22 +611,28 @@ const 指标 = computed<指标项[]>(() => {
       unit: "笔",
       note: "等待超级管理员确认",
     },
-    { label: "已确认", value: String(计数(["confirmed"])), unit: "笔", note: "审批已通过" },
     {
-      label: "已完成 / 已退回 / 取消",
-      value: `${计数(["completed"])} / ${计数([
-        "returned_to_primary",
-        "returned_to_secondary",
-        "returned_to_region",
-      ])} / ${计数(["cancelled"])}`,
+      label: "累计成交金额",
+      value: 成交金额.value,
+      unit: 成交金额.unit,
+      note: "当前筛选成交订单金额合计",
+    },
+    {
+      label: "成交订单",
+      value: String(计数([...成交订单状态])),
       unit: "笔",
-      note: "终态汇总：完成、退回原渠道、取消",
+      note: "已确认、处理中、已发货、已完成，不含退回与取消",
     },
   ];
 });
 
 onMounted(() => {
+  注册当前列表导出(导出当前订单);
   void 加载();
+});
+
+onBeforeUnmount(() => {
+  注销当前列表导出(导出当前订单);
 });
 
 async function 加载() {
@@ -439,6 +666,29 @@ function 切换页码(页码: number) {
   当前页码.value = Math.min(总页数.value, Math.max(1, 页码));
 }
 
+function 打开删除(记录?: 阶段9记录 | null) {
+  if (!可删除业务.value || !记录) return;
+  删除目标.value = 记录;
+  删除弹窗可见.value = true;
+}
+
+async function 确认删除(原因: string) {
+  const 记录 = 删除目标.value;
+  if (!记录 || 删除提交中.value) return;
+  删除提交中.value = true;
+  try {
+    const 结果 = await 删除订单(记录.id, 原因);
+    ElMessage.success(结果.提示);
+    删除弹窗可见.value = false;
+    删除目标.value = null;
+    if (结果.操作模式 === "direct") await 加载();
+  } catch (异常) {
+    ElMessage.error(异常 instanceof Error ? 异常.message : "订单删除失败。");
+  } finally {
+    删除提交中.value = false;
+  }
+}
+
 function 打开处理(row: 阶段9记录) {
   // 管理端与渠道端共用本页；订单处理页分别挂在 /admin 与 /partner 下，跳转必须跟随当前外壳，
   // 否则一级渠道商点开会落到无权访问的 /admin 路由，无法确认二级渠道商订单。
@@ -469,32 +719,38 @@ async function 导出当前订单() {
 </script>
 
 <template>
-  <div class="vui war-artboard 订单中心页">
+  <div class="vui war-artboard 订单中心页 含快捷筛选">
     <WarKpis :items="指标" :加载中="加载中" />
+    <WarQuickFilter
+      v-model:搜索词="搜索词"
+      搜索占位="搜索客户名称、订单编号、渠道商或报价单"
+      :组="快捷筛选组"
+      :值="快捷筛选值"
+      说明="订单阶段按当前真实审批与履约状态归类；已退回、已驳回、已取消可单独筛选。"
+      :页签="标签列表"
+      :当前页签="当前标签"
+      @更新="处理快捷筛选更新"
+      @重置="重置快捷筛选"
+      @切换页签="当前标签 = $event"
+    >
+      <template #工具>
+        <label class="快捷排序">
+          <span>排序方式</span>
+          <select v-model="选中排序">
+            <option v-for="选项 in 排序选项" :key="选项" :value="选项">{{ 选项 }}</option>
+          </select>
+        </label>
+      </template>
+    </WarQuickFilter>
 
     <WarLayout
-      v-model="搜索词"
+      仅列表
       list-title="订单列表"
       :list-count="String(过滤后列表.length)"
-      search-placeholder="搜索订单编号、客户、渠道商或报价单"
-      :tabs="标签列表"
-      :active-tab="当前标签"
       :步骤="当前订单进度.步骤"
       :当前步骤="当前订单进度.当前步骤"
       :动态="动态"
-      :区域列表="区域选项"
-      :选中区域="选中区域"
-      :排序选项="排序选项"
-      :选中排序="选中排序"
-      @update:选中区域="选中区域 = $event"
-      @update:选中排序="选中排序 = $event"
-      @切换标签="当前标签 = $event"
     >
-      <template #list-tools>
-        <button type="button" class="订单导出按钮" :disabled="导出中" @click="导出当前订单">
-          {{ 导出中 ? "导出中…" : "导出订单数据" }}
-        </button>
-      </template>
       <template #list>
         <div v-if="加载中" class="war-empty">正在加载订单数据…</div>
         <div v-else-if="错误" class="war-empty">{{ 错误 }}</div>
@@ -523,7 +779,9 @@ async function 导出当前订单() {
             },
           ]"
           :active="当前订单?.id === row.id"
+          :actions="可删除订单(row) ? [{ text: 删除直接执行 ? '删除' : '申请删除' }] : []"
           @选择="选中编号 = row.id"
+          @动作="打开删除(row)"
         />
         <div v-if="!加载中 && !错误 && !过滤后列表.length" class="war-empty">
           当前筛选条件下没有订单记录。
@@ -557,6 +815,14 @@ async function 导出当前订单() {
               </span>
             </div>
             <div class="center-actions">
+              <button
+                v-if="可删除订单(当前订单)"
+                type="button"
+                class="button danger"
+                @click="打开删除(当前订单)"
+              >
+                {{ 删除直接执行 ? "删除订单" : "申请删除订单" }}
+              </button>
               <button type="button" class="button primary" @click="打开处理(当前订单)">
                 订单处理
               </button>
@@ -603,10 +869,11 @@ async function 导出当前订单() {
                     <strong>{{ 文本(字段(当前订单, "submittedByRegion"), "—") }}</strong>
                   </div>
                   <div v-if="内部管理员" class="info-item">
-                    <span>负责区管</span>
+                    <span>指定审批区管</span>
                     <strong>{{
+                      姓名(字段(当前订单, "assignedRegionManagerName")) ||
                       姓名(字段(当前订单, "regionConfirmedByName", "regionConfirmedByUsername")) ||
-                      "未确认"
+                      "未指定"
                     }}</strong>
                   </div>
                   <div v-if="内部管理员" class="info-item">
@@ -863,36 +1130,19 @@ async function 导出当前订单() {
         </article>
       </template>
     </WarLayout>
+
+    <BusinessDeleteConfirmDialog
+      v-model="删除弹窗可见"
+      业务类型="订单"
+      :业务名称="文本或([删除目标?.客户名称, 删除目标?.标题], '未命名订单')"
+      :直接删除="删除直接执行"
+      :提交中="删除提交中"
+      @确认="确认删除"
+    />
   </div>
 </template>
 
-<style scoped>
-.订单导出按钮 {
-  width: 100%;
-  margin-top: 8px;
-  padding: 7px 10px;
-  border: 1px solid #cbdcf0;
-  border-radius: 8px;
-  background: #f5faff;
-  color: #2d619b;
-  font: inherit;
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.订单导出按钮:hover:not(:disabled),
-.订单导出按钮:focus-visible {
-  border-color: #8db7ee;
-  background: #eaf4ff;
-  outline: none;
-}
-
-.订单导出按钮:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-</style>
+<style scoped></style>
 
 <style scoped>
 .订单中心页 {

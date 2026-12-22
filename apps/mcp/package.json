@@ -8,19 +8,19 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "check": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run tests --maxWorkers=1 --minWorkers=1",
-    "test:protocol": "vitest run tests/protocol.test.ts --maxWorkers=1 --minWorkers=1",
-    "test:redclaw": "vitest run tests/redclaw.test.ts --maxWorkers=1 --minWorkers=1",
+    "test": "vitest run tests --maxWorkers=1",
+    "test:protocol": "vitest run tests/protocol.test.ts --maxWorkers=1",
+    "test:redclaw": "vitest run tests/redclaw.test.ts --maxWorkers=1",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/server.js"
   },
   "dependencies": {
-    "@modelcontextprotocol/node": "2.0.0",
-    "@modelcontextprotocol/server": "2.0.0",
+    "@modelcontextprotocol/node": "2.1.2",
+    "@modelcontextprotocol/server": "2.4.0",
     "jose": "6.2.12",
-    "zod": "4.5.4"
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "2.0.0"
+    "@modelcontextprotocol/client": "2.4.0"
   }
 }

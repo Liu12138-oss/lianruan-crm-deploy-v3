@@ -11,16 +11,6 @@ export type 标准商机阶段 =
   | "lost"
   | "cancelled";
 
-const 推进阶段顺序: Array<Exclude<标准商机阶段, "lost" | "cancelled">> = [
-  "customer_contact",
-  "demand_discovery",
-  "customer_solution",
-  "poc_trial",
-  "project_approval",
-  "tender",
-  "won",
-];
-
 const 阶段名称: Record<标准商机阶段, string> = {
   customer_contact: "客户建联",
   demand_discovery: "需求挖掘",
@@ -32,6 +22,11 @@ const 阶段名称: Record<标准商机阶段, string> = {
   lost: "输单",
   cancelled: "项目取消",
 };
+
+/** 对外展示统一使用当前标准阶段中文名，避免各接口分别维护一份映射。 */
+export function 商机阶段名称(阶段: 标准商机阶段 | null): string {
+  return 阶段 ? 阶段名称[阶段] : "";
+}
 
 /** 将历史阶段、百分比和中文阶段名统一成当前业务阶段键。 */
 export function 规范商机阶段(值: unknown): 标准商机阶段 | null {
@@ -56,8 +51,8 @@ export function 规范商机阶段(值: unknown): 标准商机阶段 | null {
 }
 
 /**
- * 商机只能逐级推进；输单和项目取消可从任意进行中阶段进入，但已经终止的商机不能重新推进。
- * 阶段未变化时允许更新跟进内容或商机资料。
+ * 商机阶段允许在任意标准阶段之间调整，支持跳级和回退。
+ * 阶段变更仍需填写变更原因并写入审计，便于追溯误操作。
  */
 export function 校验商机阶段推进(
   当前阶段值: unknown,
@@ -79,32 +74,6 @@ export function 校验商机阶段推进(
       409,
     );
   }
-  if (当前阶段 === 目标阶段) return { 当前阶段, 目标阶段 };
-  if (目标阶段 === "lost" || 目标阶段 === "cancelled") return { 当前阶段, 目标阶段 };
-  // 输单后允许依据新的业务结果更正为赢单，但已经终止的商机不能回到进行中阶段。
-  if (当前阶段 === "lost" && 目标阶段 === "won") {
-    return { 当前阶段, 目标阶段 };
-  }
-  if (当前阶段 === "won" || 当前阶段 === "lost" || 当前阶段 === "cancelled") {
-    throw new 应用错误(
-      "V3_OPPORTUNITY_STAGE_TERMINAL",
-      "已结束的商机不能重新推进阶段，请新建商机继续跟进。",
-      409,
-    );
-  }
-  const 当前序号 = 推进阶段顺序.indexOf(当前阶段);
-  const 目标序号 = 推进阶段顺序.indexOf(目标阶段);
-  if (目标序号 !== 当前序号 + 1) {
-    const 下一阶段 = 推进阶段顺序[当前序号 + 1];
-    if (!下一阶段) {
-      throw new 应用错误("V3_OPPORTUNITY_STAGE_TERMINAL", "当前商机已经完成全部推进阶段。", 409);
-    }
-    throw new 应用错误(
-      "V3_OPPORTUNITY_STAGE_SKIP",
-      `商机阶段必须逐级推进，当前只能推进到「${阶段名称[下一阶段]}」。`,
-      409,
-    );
-  }
   return { 当前阶段, 目标阶段 };
 }
 
@@ -117,4 +86,19 @@ export function 商机阶段落库编码(阶段: 标准商机阶段): string {
   if (阶段 === "customer_solution") return "design";
   if (阶段 === "poc_trial") return "testing";
   return 阶段;
+}
+
+/**
+ * 有效商机统一口径：区管审批通过、未输单/取消、未归档。
+ * 商机作战、工作台和态势感知必须共用该条件，保证数量和金额一致。
+ * 审批状态通过 to_jsonb 读取，兼容尚未执行商机审批迁移的环境；缺少该字段时按历史已通过处理。
+ */
+export function 有效商机条件(别名 = "o"): string {
+  const 表 = 别名;
+  return `
+    COALESCE(to_jsonb(${表})->>'approval_status_code', 'approved') = 'approved'
+    AND COALESCE(${表}.status_code, '') NOT IN ('pending', 'lost', 'cancelled', 'rejected', 'archived')
+    AND COALESCE(${表}.stage_code, '') NOT IN ('lost', 'cancelled', 'archived')
+    AND CONCAT_WS(' ', ${表}.status_code, ${表}.stage_code, ${表}.raw_stage_name) !~* '(输单|丢单|取消|归档|lost|cancel|archived)'
+  `;
 }

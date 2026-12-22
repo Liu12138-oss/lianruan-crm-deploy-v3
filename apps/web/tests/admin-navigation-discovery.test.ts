@@ -30,6 +30,6 @@ describe("正式管理员核心管理入口可见性", () => {
   it("管理员页面使用包含本次导航调整的稳定脚本版本", async () => {
     const 页面文本 = await readFile(正式管理员页面地址, "utf8");
 
-    expect(页面文本).toContain('<script src="admin-app.js?v=168"></script>');
+    expect(页面文本).toContain('<script src="admin-app.js?v=170"></script>');
   });
 });

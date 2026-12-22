@@ -10,8 +10,26 @@ import {
   type 渠道成员记录,
   重置渠道成员密码,
 } from "../../api/business-client.js";
+import {
+  查询成员证书,
+  查询证书模板,
+  延期证书,
+  撤销证书,
+  删除成员证书,
+  颁发证书,
+  type 成员证书,
+  type 证书模板,
+} from "../../api/organization-client.js";
 import { 联系电话错误 } from "../../shared/format/phone.js";
+import { 日期文本 } from "../../shared/format/business-format.js";
+import {
+  发证状态文本,
+  等级文本,
+  证书体系文本,
+} from "../certificate/certification-catalog.js";
 import { useSessionStore } from "../../stores/session.js";
+import { 是超级管理员 } from "../../shared/permission/role.js";
+import CertificateEditDialog from "../certificate/CertificateEditDialog.vue";
 
 const 路由 = useRoute();
 const 路由器 = useRouter();
@@ -24,6 +42,15 @@ const 当前状态 = ref("");
 const 成员列表 = ref<渠道成员记录[]>([]);
 const 编辑中 = ref<渠道成员记录 | null>(null);
 const 弹窗打开 = ref(false);
+const 证书弹窗打开 = ref(false);
+const 证书成员 = ref<渠道成员记录 | null>(null);
+const 成员证书列表 = ref<成员证书[]>([]);
+const 证书模板列表 = ref<证书模板[]>([]);
+const 证书加载中 = ref(false);
+const 证书提交中 = ref(false);
+const 证书编辑可见 = ref(false);
+const 编辑证书对象 = ref<成员证书 | null>(null);
+const 新证书表单 = reactive({ certificationTemplateId: "", expiresOn: "" });
 
 const 表单 = reactive({
   name: "",
@@ -192,6 +219,145 @@ async function 保存成员() {
   }
 }
 
+const 可维护证书 = computed(() => !渠道端模式.value);
+const 是超管 = computed(() => 是超级管理员(会话.user));
+
+function 成员角色文本(成员: 渠道成员记录): string {
+  const 业务角色 = String(成员.businessRoleCode || "").toLowerCase();
+  if (业务角色 === "partner_admin" || 成员.accountRole === "partner_admin") return "企业管理员";
+  if (业务角色 === "channel_technical") return "技术成员";
+  if (业务角色 === "channel_sales") return "销售成员";
+  const 角色 = String(成员.staffRole || 成员.role || "").trim();
+  const 映射: Record<string, string> = {
+    staff: "销售成员",
+    partner_admin: "企业管理员",
+    channel_sales: "销售成员",
+    channel_technical: "技术成员",
+    sales: "销售成员",
+    technical: "技术成员",
+  };
+  if (!角色) return "成员";
+  return 映射[角色.toLowerCase()] || (/^[a-z_]+$/i.test(角色) ? "成员" : 角色);
+}
+
+function 产品摘要(证书: 成员证书): string {
+  return (证书.products || []).map((产品) => 产品.name).filter(Boolean).join("、") || "未绑定产品";
+}
+
+async function 打开证书维护(成员: 渠道成员记录): Promise<void> {
+  证书成员.value = 成员;
+  新证书表单.certificationTemplateId = "";
+  新证书表单.expiresOn = "";
+  证书弹窗打开.value = true;
+  await 加载成员证书();
+}
+
+async function 加载成员证书(): Promise<void> {
+  const userId = 证书成员.value?.accountUserId;
+  if (!userId) {
+    ElMessage.warning("当前成员没有可维护的账号编号，请刷新后重试。");
+    return;
+  }
+  证书加载中.value = true;
+  try {
+    const [模板结果, 证书结果] = await Promise.all([
+      查询证书模板(),
+      查询成员证书({ userId }),
+    ]);
+    证书模板列表.value = 模板结果.items.filter((模板) => 模板.statusCode !== "disabled");
+    成员证书列表.value = 证书结果.items;
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : "读取成员证书失败。");
+  } finally {
+    证书加载中.value = false;
+  }
+}
+
+async function 授予成员证书(): Promise<void> {
+  const userId = 证书成员.value?.accountUserId;
+  if (!userId || !新证书表单.certificationTemplateId) {
+    ElMessage.warning("请选择证书模板。");
+    return;
+  }
+  证书提交中.value = true;
+  try {
+    await 颁发证书(userId, {
+      certificationTemplateId: 新证书表单.certificationTemplateId,
+      ...(新证书表单.expiresOn ? { expiresOn: 新证书表单.expiresOn } : {}),
+    });
+    ElMessage.success("证书已授予。");
+    新证书表单.certificationTemplateId = "";
+    新证书表单.expiresOn = "";
+    await 加载成员证书();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : "证书授予失败。");
+  } finally {
+    证书提交中.value = false;
+  }
+}
+
+async function 调整证书期限(证书: 成员证书): Promise<void> {
+  const 目标日期 = window.prompt(
+    `请输入「${证书.templateName}」新的到期日（YYYY-MM-DD）`,
+    证书.expiresOn || "",
+  );
+  if (!目标日期) return;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(目标日期)) {
+    ElMessage.warning("到期日格式应为 YYYY-MM-DD。");
+    return;
+  }
+  try {
+    await 延期证书(
+      证书.id,
+      { expiresOn: 目标日期, rowVersion: 证书.rowVersion },
+      { rowVersion: 证书.rowVersion, 幂等键: `cert-extend-${Date.now()}` },
+    );
+    ElMessage.success("证书期限已调整。");
+    await 加载成员证书();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : "调整证书期限失败。");
+  }
+}
+
+function 打开编辑证书(证书: 成员证书): void {
+  编辑证书对象.value = 证书;
+  证书编辑可见.value = true;
+}
+
+async function 删除员工证书(证书: 成员证书): Promise<void> {
+  if (!是超管.value) return;
+  const 原因 = window.prompt(`确认删除「${证书.templateName}」证书，请填写删除原因`, "删除错误证书记录");
+  if (!原因) return;
+  if (!window.confirm("删除后不可恢复，确认删除该员工的证书记录？")) return;
+  try {
+    await 删除成员证书(
+      证书.id,
+      { reason: 原因, rowVersion: 证书.rowVersion },
+      { 幂等键: `cert-delete-${Date.now()}` },
+    );
+    ElMessage.success("证书已删除。");
+    await 加载成员证书();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : "删除证书失败。");
+  }
+}
+
+async function 撤销成员证书(证书: 成员证书): Promise<void> {
+  const 原因 = window.prompt(`确认撤销「${证书.templateName}」证书，请填写原因`, "区管撤销");
+  if (!原因) return;
+  try {
+    await 撤销证书(
+      证书.id,
+      { reason: 原因, rowVersion: 证书.rowVersion },
+      { rowVersion: 证书.rowVersion, 幂等键: `cert-revoke-${Date.now()}` },
+    );
+    ElMessage.success("证书已撤销。");
+    await 加载成员证书();
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : "撤销证书失败。");
+  }
+}
+
 async function 切换成员状态(成员: 渠道成员记录) {
   const 目标状态 = 成员.status === "active" ? "disabled" : "active";
   const 动作 = 目标状态 === "active" ? "启用" : "停用";
@@ -247,7 +413,7 @@ function 可切换状态(成员: 渠道成员记录): boolean {
         <span class="页面标签">渠道成员维护</span>
         <h1>{{ 渠道名称 }}</h1>
         <p v-if="渠道端模式">维护本企业员工账号；新建和重新提交后先由区管初审，再由超管终审。</p>
-        <p v-else>维护企业管理员和销售成员，支持新增、编辑、启停和密码重置。</p>
+        <p v-else>维护企业管理员、销售和技术成员，支持新增、编辑、启停和密码重置。</p>
       </div>
       <div v-if="是渠道企业管理员" class="页头动作">
         <RouterLink
@@ -324,7 +490,7 @@ function 可切换状态(成员: 渠道成员记录): boolean {
                 <strong>{{ 成员.phone || "—" }}</strong
                 ><small>{{ 成员.email || "未填写邮箱" }}</small>
               </td>
-              <td>{{ 成员.businessRoleCode === "partner_admin" ? "企业管理员" : 成员.role }}</td>
+              <td>{{ 成员角色文本(成员) }}</td>
               <td>
                 <span class="状态标签" :class="状态类(成员.status)">{{ 状态名称(成员) }}</span>
                 <small v-if="成员.status === 'rejected' && 成员.reviewRemark" class="驳回原因">
@@ -335,6 +501,7 @@ function 可切换状态(成员: 渠道成员记录): boolean {
               <td>
                 <div class="行操作">
                   <button type="button" @click="打开编辑成员(成员)">编辑</button>
+                  <button v-if="可维护证书" type="button" @click="打开证书维护(成员)">证书</button>
                   <button v-if="可切换状态(成员)" type="button" @click="切换成员状态(成员)">
                     {{ 成员.status === "active" ? "停用" : "启用" }}
                   </button>
@@ -387,6 +554,88 @@ function 可切换状态(成员: 渠道成员记录): boolean {
         </footer>
       </section>
     </div>
+
+    <div v-if="证书弹窗打开" class="弹窗遮罩" @click.self="证书弹窗打开 = false">
+      <section class="成员弹窗 证书维护弹窗">
+        <header>
+          <div>
+            <h2>证书维护 · {{ 证书成员?.name }}</h2>
+            <p>区管/超管可授予证书并调整期限；售前、售后、产品等分类由证书模板决定。</p>
+          </div>
+          <button type="button" @click="证书弹窗打开 = false">×</button>
+        </header>
+        <div class="弹窗表单">
+          <div class="证书授予行">
+            <label
+              ><span>新增证书</span>
+              <select v-model="新证书表单.certificationTemplateId">
+                <option value="">请选择证书模板</option>
+                <option v-for="模板 in 证书模板列表" :key="模板.id" :value="模板.id">
+                  {{ 模板.templateName }}（{{ 等级文本(模板.certificationLevel) }}）
+                </option>
+              </select>
+            </label>
+            <label
+              ><span>到期日期</span><input v-model="新证书表单.expiresOn" type="date" placeholder="可留空"
+            /></label>
+            <button
+              class="主按钮"
+              type="button"
+              :disabled="证书提交中 || !新证书表单.certificationTemplateId"
+              @click="授予成员证书"
+            >
+              {{ 证书提交中 ? "处理中..." : "授予" }}
+            </button>
+          </div>
+          <div v-if="证书加载中" class="空态 证书空态">正在读取证书...</div>
+          <div v-else-if="成员证书列表.length" class="证书清单">
+            <article v-for="证书 in 成员证书列表" :key="证书.id" class="证书条目">
+              <div>
+                <strong>{{ 证书.templateName }}</strong>
+                <span class="证书分类">{{ 证书体系文本(证书) }}</span>
+                <p>{{ 产品摘要(证书) }}</p>
+                <p class="证书编号">证书编号：{{ 证书.certificateNo || "待发证" }}</p>
+                <small
+                  >颁发 {{ 日期文本(证书.issuedOn) }} · 到期
+                  {{ 证书.expiresOn ? 日期文本(证书.expiresOn) : "长期有效" }} ·
+                  {{ 发证状态文本(证书.issueStatusCode) }} ·
+                  {{ 证书.statusCode === "active" ? "有效" : 证书.statusCode === "revoked" ? "已撤销" : 证书.statusCode === "pending" ? "待发证" : "已过期" }}
+                  <template v-if="证书.examWrittenScore != null || 证书.examInterviewScore != null">
+                    · 笔试 {{ 证书.examWrittenScore ?? "—" }} / 面试
+                    {{ 证书.examInterviewScore ?? "—" }}
+                  </template>
+                  <template v-if="证书.issueBatch"> · {{ 证书.issueBatch }}</template>
+                </small
+                >
+              </div>
+              <div class="证书操作">
+                <button v-if="证书.statusCode !== 'revoked'" type="button" @click="打开编辑证书(证书)">
+                  编辑
+                </button>
+                <template v-if="证书.statusCode === 'active'">
+                  <button type="button" @click="调整证书期限(证书)">调整期限</button>
+                  <button type="button" class="危险" @click="撤销成员证书(证书)">撤销</button>
+                </template>
+                <button v-if="是超管" type="button" class="危险" @click="删除员工证书(证书)">
+                  删除
+                </button>
+              </div>
+            </article>
+          </div>
+          <div v-else class="空态 证书空态">该成员暂无证书。</div>
+        </div>
+        <footer>
+          <button class="次要按钮" type="button" @click="证书弹窗打开 = false">关闭</button>
+        </footer>
+      </section>
+    </div>
+
+    <CertificateEditDialog
+      v-model:可见="证书编辑可见"
+      :证书="编辑证书对象"
+      :模板列表="证书模板列表"
+      @已保存="加载成员证书"
+    />
   </section>
 </template>
 
@@ -398,6 +647,77 @@ function 可切换状态(成员: 渠道成员记录): boolean {
   gap: 18px;
   color: #172b4d;
   overflow-x: hidden;
+}
+.成员弹窗.证书维护弹窗 {
+  width: min(900px, 94vw);
+}
+.证书授予行 {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) 180px auto;
+  align-items: end;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #e6edf5;
+  grid-column: 1 / -1;
+}
+.证书清单 {
+  display: grid;
+  gap: 8px;
+  max-height: 440px;
+  overflow-y: auto;
+  grid-column: 1 / -1;
+}
+.证书空态 {
+  grid-column: 1 / -1;
+}
+.证书条目 {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1px solid #e2ebf4;
+  border-radius: 8px;
+  background: #fbfdff;
+}
+.证书条目 strong {
+  color: #22384f;
+}
+.证书条目 p,
+.证书条目 small {
+  margin: 4px 0 0;
+  color: #71869b;
+  font-size: 12px;
+}
+.证书分类 {
+  margin-left: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #edf4ff;
+  color: #2f69ed;
+  font-size: 12px;
+}
+.证书操作 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.证书操作 button {
+  border: 0;
+  background: transparent;
+  color: #2f69ed;
+  cursor: pointer;
+}
+.证书操作 button.危险 {
+  color: #d64545;
+}
+@media (max-width: 720px) {
+  .证书授予行 {
+    grid-template-columns: 1fr;
+  }
+  .证书条目 {
+    flex-direction: column;
+  }
 }
 .成员页头 {
   display: flex;

@@ -51,6 +51,22 @@ async function 登录超级管理员(): Promise<string> {
   return 登录(用户名);
 }
 
+async function 查询区管销售编号(): Promise<string> {
+  const 结果 = await 连接池.query<{ id: string }>(
+    `SELECT u.id::text AS id
+       FROM iam.users u
+       JOIN iam.user_roles ur ON ur.user_id=u.id
+       JOIN iam.roles r ON r.id=ur.role_id AND r.status_code='active'
+      WHERE u.status_code='active' AND r.role_code='region_manager'
+        AND u.region_id IS NOT NULL
+      ORDER BY u.created_at
+      LIMIT 1`,
+  );
+  const 编号 = 结果.rows[0]?.id;
+  if (!编号) throw new Error("测试库缺少可用的区管销售账号。");
+  return 编号;
+}
+
 function 生成测试手机号(前缀: string): string {
   return `${前缀}${String(Date.now()).slice(-8)}`;
 }
@@ -58,10 +74,15 @@ function 生成测试手机号(前缀: string): string {
 async function 创建报价测试上下文(后缀: string) {
   const cookie = await 登录超级管理员();
   const 客户名称 = `85项回归-${后缀}-${randomUUID()}`;
+  const 区管销售编号 = await 查询区管销售编号();
   const 商机 = await request(应用)
     .post("/api/opportunities")
     .set("Cookie", cookie)
-    .send({ customer: 客户名称, name: `${客户名称}-商机` })
+    .send({
+      customer: 客户名称,
+      name: `${客户名称}-商机`,
+      regionManagerUserId: 区管销售编号,
+    })
     .expect(200);
   const 产品 = await 连接池.query<{ id: string }>(
     `SELECT f.id::text AS id
@@ -260,6 +281,7 @@ describe("新增161项非通过用例定向回归", () => {
          JOIN crm.registrations r ON r.id=o.registration_id
         WHERE r.registration_no IS NOT NULL AND o.opportunity_no IS NOT NULL
           AND q.quote_no IS NOT NULL AND od.order_no IS NOT NULL
+          AND od.order_no ~ '^LS-.+-[0-9]{8}-[0-9]{4}$'
         LIMIT 1`,
     );
     const 业务 = 样本.rows[0];
@@ -267,6 +289,19 @@ describe("新增161项非通过用例定向回归", () => {
     const 标记 = `AUD-BIZ-${randomUUID()}`;
     const 历史审批编号 = randomUUID();
     const 历史来源标记 = 业务.order_source_id ? `${标记}-历史来源` : null;
+    const 历史来源行 = 历史来源标记
+      ? `,(now(),$1,'audit_probe','审计联查探针','superadmin','test','probe','order',$7,'历史来源订单','success','历史审计来源号联查探针',$4::jsonb)`
+      : "";
+    const 审批编号参数 = 历史来源标记 ? "$8" : "$7";
+    const 插入参数 = [
+      标记,
+      业务.registration_id,
+      业务.opportunity_id,
+      JSON.stringify({ probe: 标记 }),
+      业务.quote_id,
+      业务.order_id,
+      ...(历史来源标记 ? [业务.order_source_id, 历史审批编号] : [历史审批编号]),
+    ];
     await 连接池.query(
       `INSERT INTO ops.approvals(id,approval_type_code,target_type,target_id,status_code,extra_json)
        VALUES($1::uuid,'order','order',$2::uuid,'pending',$3::jsonb)`,
@@ -281,19 +316,10 @@ describe("新增161项非通过用例定向回归", () => {
          (now(),$1,'audit_probe','审计联查探针','superadmin','test','probe','opportunity',$3,'无业务编号商机','success','业务编号联查探针',$4::jsonb),
          (now(),$1,'audit_probe','审计联查探针','superadmin','test','probe','quote',$5,'无业务编号报价','success','业务编号联查探针',$4::jsonb),
          (now(),$1,'audit_probe','审计联查探针','superadmin','test','probe','order',$6,'无业务编号订单','success','业务编号联查探针',$4::jsonb),
-         (now(),$1,'audit_probe','审计联查探针','superadmin','test','approval.probe','approval',$8,'历史审批审计','success','历史审批按业务编号联查探针',$4::jsonb)
-         ${历史来源标记 ? `,(now(),$1,'audit_probe','审计联查探针','superadmin','test','probe','order',$7,'历史来源订单','success','历史审计来源号联查探针',$4::jsonb)` : ""}
+         (now(),$1,'audit_probe','审计联查探针','superadmin','test','approval.probe','approval',${审批编号参数},'历史审批审计','success','历史审批按业务编号联查探针',$4::jsonb)
+         ${历史来源行}
        RETURNING id::text AS id,target_type`,
-      [
-        标记,
-        业务.registration_id,
-        业务.opportunity_id,
-        JSON.stringify({ probe: 标记 }),
-        业务.quote_id,
-        业务.order_id,
-        业务.order_source_id,
-        历史审批编号,
-      ],
+      插入参数,
     );
     try {
       const 探针编号 = new Map(插入.rows.map((行) => [行.target_type, 行.id]));
@@ -1056,9 +1082,14 @@ describe("新增161项非通过用例定向回归", () => {
                 u.display_name AS display_name
            FROM iam.users u
            JOIN channel.partner_members pm ON pm.user_id=u.id
+           JOIN channel.partners p ON p.id=pm.partner_id
+           JOIN crm.opportunities o ON o.id=$1::uuid
           WHERE u.status_code='active' AND pm.status_code='active' AND pm.archived_at IS NULL
+            AND p.status_code='active' AND p.partner_level_code IN ('primary','secondary')
+            AND (o.region_id IS NULL OR p.region_id=o.region_id)
           ORDER BY u.created_at DESC, u.id
           LIMIT 1`,
+        [上下文.商机编号],
       );
       const 成员 = 目标成员.rows[0];
       if (!成员) throw new Error("测试库缺少可用的渠道成员账号。");
@@ -1170,7 +1201,11 @@ describe("新增161项非通过用例定向回归", () => {
       const 危险客户名 = await request(应用)
         .post("/api/opportunities")
         .set("Cookie", 上下文.cookie)
-        .send({ customer: 危险客户名称, name: "危险客户名测试" })
+        .send({
+          customer: 危险客户名称,
+          name: "危险客户名测试",
+          regionManagerUserId: await 查询区管销售编号(),
+        })
         .expect(200);
       expect(危险客户名.body.data.原始数据.customerName).toBe(危险客户名称);
       const 危险客户详情 = await request(应用)
@@ -1813,6 +1848,11 @@ describe("新增161项非通过用例定向回归", () => {
         订单数: 1,
         商机金额: 300,
         订单金额: 1000,
+        当年成交订单数: 1,
+        去年成交订单数: 0,
+        活跃度份数: 1,
+        去年活跃度份数: 0,
+        活跃度满分: 10,
         客户转商机率: 200,
         商机转报价率: 50,
         报价转订单率: 100,

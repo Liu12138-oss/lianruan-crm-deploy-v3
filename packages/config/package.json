@@ -18,6 +18,6 @@
   },
   "dependencies": {
     "@lianruan/shared": "3.0.0-stage10.20260906-prod1",
-    "zod": "^3.25.76"
+    "zod": "^4.6.7"
   }
 }

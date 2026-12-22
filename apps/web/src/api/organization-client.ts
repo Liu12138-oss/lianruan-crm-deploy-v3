@@ -224,7 +224,15 @@ export interface 证书模板 {
   category: string;
   issuerName?: string | null;
   validityMonths?: number | null;
+  certificationFamily?: string | null;
+  certificationLevel?: string | null;
+  directionCode?: string | null;
+  directionName?: string | null;
+  productFamily?: string | null;
+  certificationProductName?: string | null;
+  isLegacy?: boolean;
   statusCode?: string;
+  products?: Array<{ refType: string; refId: string; code?: string; name: string }>;
   rowVersion: number;
 }
 
@@ -232,10 +240,38 @@ export interface 成员证书 {
   id: string;
   userId: string;
   displayName: string;
+  username?: string;
+  certificationTemplateId?: string;
+  templateCode?: string;
   templateName: string;
+  category?: string;
+  certificationFamily?: string | null;
+  certificationLevel?: string | null;
+  directionCode?: string | null;
+  directionName?: string | null;
+  productFamily?: string | null;
+  certificationProductName?: string | null;
+  isLegacy?: boolean;
+  certificateNo?: string;
+  issuerName?: string | null;
+  templateIssuerName?: string | null;
   issuedOn: string;
   expiresOn: string | null;
   statusCode: string;
+  issueStatusCode?: string;
+  examWrittenScore?: number | null;
+  examInterviewScore?: number | null;
+  issueBatch?: string | null;
+  certificationRegion?: string | null;
+  sourceCode?: string;
+  importRemark?: string | null;
+  revokeReason?: string;
+  partnerId?: string;
+  partnerName?: string;
+  regionName?: string;
+  businessRoleCode?: string;
+  businessRoleName?: string;
+  products?: Array<{ refType: string; refId: string; code?: string; name: string }>;
   rowVersion: number;
 }
 
@@ -506,7 +542,7 @@ function 读取<T>(路径: string): Promise<T> {
 
 function 写入<T>(
   路径: string,
-  method: "POST" | "PUT",
+  method: "POST" | "PUT" | "DELETE",
   内容: 接口对象,
   选项: 写入选项 = {},
 ): Promise<T> {
@@ -741,21 +777,46 @@ export function 结束成员业务角色(
   );
 }
 
-export function 查询证书模板(): Promise<{ items: 证书模板[] }> {
-  return 读取<{ items: 证书模板[] }>("/api/org/certification-templates");
+export function 查询证书模板(筛选: {
+  category?: string;
+  family?: string;
+  level?: string;
+  directionCode?: string;
+} = {}): Promise<{ items: 证书模板[] }> {
+  return 读取<{ items: 证书模板[] }>(
+    `/api/org/certification-templates${构建查询参数(筛选)}`,
+  ).then((结果) => ({ items: (结果.items || []).map(规范化证书模板) }));
 }
 
 export function 创建证书模板(内容: 接口对象, 选项: 写入选项 = {}): Promise<证书模板> {
-  return 写入<证书模板>("/api/org/certification-templates", "POST", 内容, 选项);
+  return 写入<证书模板>("/api/org/certification-templates", "POST", 内容, 选项).then(规范化证书模板);
 }
 
 export function 更新证书模板(id: string, 内容: 接口对象, 选项: 写入选项): Promise<证书模板> {
-  return 写入<证书模板>(`/api/org/certification-templates/${编码路径参数(id)}`, "PUT", 内容, 选项);
+  return 写入<证书模板>(
+    `/api/org/certification-templates/${编码路径参数(id)}`,
+    "PUT",
+    内容,
+    选项,
+  ).then(规范化证书模板);
 }
 
-export function 查询成员证书(userId?: string): Promise<{ items: 成员证书[] }> {
+export function 查询成员证书(
+  筛选: {
+    userId?: string;
+    orgUnitId?: string;
+    partnerId?: string;
+    regionId?: string;
+    category?: string;
+    family?: string;
+    level?: string;
+    directionCode?: string;
+    issueStatus?: string;
+    templateName?: string;
+  } = {},
+): Promise<{ items: 成员证书[] }> {
   return 读取<{ items: 成员证书[] }>(
-    `/api/org/member-certifications${构建查询参数({ userId })}`,
+    `/api/org/member-certifications${构建查询参数(筛选)}`,
   ).then((结果) => ({ items: (结果.items || []).map(规范化成员证书) }));
 }
 
@@ -794,6 +855,151 @@ export async function 撤销证书(id: string, 内容: 接口对象, 选项: 写
       选项,
     ),
   );
+}
+
+export function 更新成员证书(
+  id: string,
+  内容: 接口对象,
+  选项: 写入选项,
+): Promise<成员证书> {
+  return 写入<成员证书>(
+    `/api/org/member-certifications/${编码路径参数(id)}`,
+    "PUT",
+    内容,
+    选项,
+  );
+}
+
+export function 删除成员证书(
+  id: string,
+  内容: 接口对象,
+  选项: 写入选项,
+): Promise<{ deleted: boolean; id: string }> {
+  return 写入<{ deleted: boolean; id: string }>(
+    `/api/org/member-certifications/${编码路径参数(id)}`,
+    "DELETE",
+    内容,
+    选项,
+  );
+}
+
+export interface 证书导入解析行 {
+  rowIndex: number;
+  userId: string;
+  username: string;
+  displayName: string;
+  partnerName: string;
+  templateId: string;
+  templateCode: string;
+  templateName: string;
+  category: string;
+  issuedOn: string;
+  expiresOn: string;
+  certificateNo: string;
+  existingCertificationId: string;
+  action: "新增" | "更新期限";
+  errors: string[];
+}
+
+export interface 认证体系预览行 {
+  sheetName: string;
+  rowIndex: number;
+  family: string;
+  level: string;
+  directionCode: string;
+  directionName: string;
+  productFamily: string;
+  isLegacy: boolean;
+  name: string;
+  region: string;
+  partnerName: string;
+  matchedPartnerName: string;
+  matchedMemberName: string;
+  certificateNo: string;
+  issuedOn: string;
+  expiresOn: string;
+  issueStatusCode: string;
+  issueBatch: string;
+  writtenScore: number | null;
+  interviewScore: number | null;
+  remark: string;
+  plannedUsername: string;
+  action: "新增" | "更新" | "新建账号" | "跳过";
+  errors: string[];
+}
+
+export interface 认证体系预览 {
+  total: number;
+  matched: number;
+  willCreate: number;
+  willUpdate: number;
+  willCreateAccounts: number;
+  skippedNoPartner: number;
+  skippedNoMember: number;
+  skippedOther: number;
+  sheetCount: number;
+  skippedSheets: string[];
+  plannedAccounts: Array<{ displayName: string; username: string; partnerName: string }>;
+  rows: 认证体系预览行[];
+}
+
+export interface 认证体系导入结果 {
+  created: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  errors: Array<{ rowIndex: number; sheetName: string; name: string; message: string }>;
+  createdAccounts: Array<{
+    displayName: string;
+    username: string;
+    partnerName: string;
+    initialPassword: string;
+  }>;
+}
+
+export function 预览证书导入(
+  rows: Array<Record<string, unknown>>,
+): Promise<{ total: number; valid: number; invalid: number; rows: 证书导入解析行[] }> {
+  return 写入(
+    "/api/org/member-certifications/import/preview",
+    "POST",
+    { rows },
+    { 幂等键: `cert-import-preview-${Date.now()}` },
+  );
+}
+
+export function 执行证书导入(
+  rows: Array<Record<string, unknown>>,
+): Promise<{ success: number; created: number; updated: number; failed: number; errors: 证书导入解析行[] }> {
+  return 写入(
+    "/api/org/member-certifications/import/execute",
+    "POST",
+    { rows },
+    { 幂等键: `cert-import-${Date.now()}` },
+  );
+}
+
+export function 预览认证体系表(file: File): Promise<认证体系预览> {
+  return 上传企业微信映射文件<认证体系预览>(
+    "/api/org/member-certifications/import/workbook/preview",
+    file,
+  );
+}
+
+export function 执行认证体系表导入(
+  file: File,
+  选项: 写入选项 = {},
+): Promise<认证体系导入结果> {
+  return 上传企业微信映射文件<认证体系导入结果>(
+    "/api/org/member-certifications/import/workbook/execute",
+    file,
+    选项,
+  );
+}
+
+function 规范化证书模板(模板: 证书模板): 证书模板 {
+  const 版本 = Number(模板.rowVersion);
+  return { ...模板, rowVersion: Number.isSafeInteger(版本) && 版本 > 0 ? 版本 : 0 };
 }
 
 /** PostgreSQL 的 bigint 默认以字符串返回；页面写操作必须统一提交数值版本。 */

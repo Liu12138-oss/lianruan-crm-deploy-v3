@@ -1,9 +1,11 @@
 ARG NODE_IMAGE=node:22.13.1-bookworm-slim
 ARG NGINX_IMAGE=nginx:1.27-alpine
 ARG TARGET_PLATFORM=linux/amd64
+ARG VITE_SITUATION_AWARENESS_ENABLED=true
 
 FROM --platform=${TARGET_PLATFORM} ${NODE_IMAGE} AS build
 WORKDIR /app
+ENV VITE_SITUATION_AWARENESS_ENABLED=${VITE_SITUATION_AWARENESS_ENABLED}
 
 COPY package.json package-lock.json .npmrc ./
 COPY apps/api/package.json apps/api/package.json

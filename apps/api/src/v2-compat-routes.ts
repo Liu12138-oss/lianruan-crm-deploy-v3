@@ -160,6 +160,9 @@ interface V2报备引用 {
   uuid: string;
   id: string;
   customerName: string;
+  statusCode?: string;
+  approvedAt?: Date | string | null;
+  expireAt?: string;
 }
 
 const V2渠道简介列 = [
@@ -178,6 +181,7 @@ const V2渠道简介列 = [
   { header: "统一社会信用代码", key: "unifiedSocialCreditCode" },
   { header: "经营范围", key: "businessScope" },
   { header: "资料来源", key: "dataSource" },
+  { header: "主要行业", key: "mainIndustry" },
   { header: "主要客户或行业", key: "customerIndustries" },
   { header: "主要代理品牌", key: "agencyBrands" },
   { header: "授权产品线", key: "authorizedProducts" },
@@ -241,6 +245,7 @@ const V2导入模板: Record<V2导入类型, V2导入模板配置> = {
       "91110000XXXXXXXXXX",
       "软件销售、技术服务、系统集成",
       "渠道导入",
+      "制造业",
       "教育、医疗、制造",
       "联软、华为",
       "终端安全、安全网关",
@@ -252,6 +257,7 @@ const V2导入模板: Record<V2导入类型, V2导入模板配置> = {
     headerAliases: {
       techServiceType: ["技术服务类型"],
       employeeCount: ["简介员工数量", "企业人数"],
+      mainIndustry: ["所属行业", "行业"],
       customerIndustries: ["主要客户行业", "主要客户/行业"],
       agencyBrands: ["代理品牌"],
       authorizedProducts: ["授权产品", "授权产品线"],
@@ -1874,7 +1880,14 @@ function 注册后台维护路由(
   router.put(
     "/users/:id",
     捕获(async (req, res) => {
-      res.json(成功(await 保存V2用户(需要数据库(pool), 读取路由参数(req, "id"), 读取正文(req))));
+      const 结果 = await 更新V2用户资料(
+        需要数据库(pool),
+        读取路由参数(req, "id"),
+        读取正文(req),
+        读取当前V2业务用户(req, 参数),
+        req,
+      );
+      res.json(成功(结果));
     }),
   );
   router.put(
@@ -2118,9 +2131,13 @@ function 注册导入导出路由(
         });
         return;
       }
+      const 审批提示 =
+        ["partners", "staff", "registrations"].includes(type) && 结果.success > 0
+          ? "；新增记录已提交审批，请在审核中心处理"
+          : "";
       res.json({
         success: true,
-        message: `导入完成：新增 ${结果.success} 条，更新 ${结果.updated} 条，失败 ${结果.failed} 条`,
+        message: `导入完成：新增 ${结果.success} 条，更新 ${结果.updated} 条，失败 ${结果.failed} 条${审批提示}`,
         results: 结果,
       });
     }),
@@ -3197,17 +3214,43 @@ async function 保存V2用户(
   pool: 数据库查询器,
   id: string,
   输入: 字典,
-  选项: { 同步渠道成员?: boolean; 允许复用启用账号?: boolean } = {},
+  选项: { 同步渠道成员?: boolean; 允许复用启用账号?: boolean; 允许修改用户名?: boolean } = {},
 ) {
   const 已有账号 = id ? await 查询V2账号保存快照(pool, id) : null;
   if (id && !已有账号) throw Object.assign(new Error("用户不存在。"), { statusCode: 404 });
 
-  const username = 读取正文文本(
-    输入,
-    ["username", "account", "loginName"],
-    已有账号?.username || id || "",
-  );
-  if (!username) throw Object.assign(new Error("请输入登录账号。"), { statusCode: 400 });
+  const 用户名输入键 = ["username", "account", "loginName"];
+  const 用户名已显式提交 = 是否包含正文键(输入, 用户名输入键);
+  if (用户名已显式提交 && !读取正文文本(输入, 用户名输入键, "")) {
+    throw Object.assign(new Error("请输入登录用户名。"), { statusCode: 400 });
+  }
+  const username = 读取正文文本(输入, 用户名输入键, 已有账号?.username || id || "");
+  if (!username) throw Object.assign(new Error("请输入登录用户名。"), { statusCode: 400 });
+  const 用户名已变更 = Boolean(已有账号 && username !== 已有账号.username);
+  if (用户名已变更) {
+    if (!选项.允许修改用户名) {
+      throw Object.assign(new Error("当前入口不支持修改登录用户名。"), { statusCode: 400 });
+    }
+    const 用户名错误 = 校验登录用户名格式(username);
+    if (用户名错误) throw Object.assign(new Error(用户名错误), { statusCode: 400 });
+    const 排除用户UUID = await 查找用户UUID(pool, id);
+    if (!排除用户UUID) throw Object.assign(new Error("用户不存在。"), { statusCode: 404 });
+    const 冲突 = await pool.query<{ id: string }>(
+      `
+      SELECT id::text AS id
+      FROM iam.users
+      WHERE username = $1::citext
+        AND id <> $2::uuid
+      LIMIT 1
+      `,
+      [username, 排除用户UUID],
+    );
+    if (冲突.rows[0]) {
+      throw Object.assign(new Error(`登录用户名「${username}」已被其他账号使用，请更换。`), {
+        statusCode: 409,
+      });
+    }
+  }
   const code = id || 读取正文文本(输入, ["id", "userId"], username);
   const name = 读取正文文本(输入, ["name", "displayName"], 已有账号?.displayName || username);
   const 角色输入 = 读取正文文本(输入, ["role"], "");
@@ -3335,6 +3378,7 @@ async function 保存V2用户(
     }
   } catch (error) {
     抛出账号联系电话冲突错误(error);
+    抛出账号用户名冲突错误(error);
     throw error;
   }
 
@@ -3349,6 +3393,73 @@ async function 保存V2用户(
   const 用户 = await 查询V2用户(pool, username, true);
   if (!用户) throw Object.assign(new Error("用户保存失败。"), { statusCode: 500 });
   return 用户;
+}
+
+async function 更新V2用户资料(
+  pool: Pool,
+  id: string,
+  输入: 字典,
+  当前用户: 当前业务用户 | null,
+  req: Request,
+) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const 已有账号 = await 查询V2账号保存快照(client, id);
+    if (!已有账号) throw Object.assign(new Error("用户不存在。"), { statusCode: 404 });
+    const 目标UUID = await 查找用户UUID(client, id);
+    if (!目标UUID) throw Object.assign(new Error("用户不存在。"), { statusCode: 404 });
+    const 操作人UUID = 当前用户?.username ? await 查找用户UUID(client, 当前用户.username) : "";
+    const 账号 = await 保存V2用户(client, id, 输入, { 允许修改用户名: true });
+    const 新用户名 = String(账号.username || "");
+    const 用户名已变更 = 已有账号.username !== 新用户名;
+    const 是当前登录账号 =
+      Boolean(当前用户?.username) &&
+      已有账号.username.toLowerCase() === String(当前用户?.username || "").toLowerCase();
+    const 需要重新登录 = 用户名已变更 && 是当前登录账号;
+    if (用户名已变更) {
+      await client.query(
+        `
+        INSERT INTO audit.audit_logs(
+          created_at, request_id, actor_user_id, actor_username, actor_name, actor_role,
+          module_code, action_code, target_type, target_id, target_name, result_code,
+          message, ip, user_agent, before_json, after_json, extra_json
+        ) VALUES(
+          now(), $1, NULLIF($2, '')::uuid, $3, $4, $5,
+          'organization', 'account.username_updated', 'user', $6, $7, 'success',
+          $8, $9::inet, $10, $11::jsonb, $12::jsonb, $13::jsonb
+        )
+        `,
+        [
+          req.requestId || "",
+          操作人UUID,
+          当前用户?.username || "system",
+          当前用户?.displayName || 当前用户?.username || "系统",
+          当前用户?.roleName || 当前用户?.roleCode || "超级管理员",
+          目标UUID,
+          已有账号.displayName || 新用户名 || id,
+          `登录用户名由「${已有账号.username}」修改为「${新用户名}」`,
+          req.ip || null,
+          req.headers["user-agent"] || "",
+          JSON.stringify({ username: 已有账号.username }),
+          JSON.stringify({ username: 新用户名 }),
+          JSON.stringify({
+            source: "organization_workspace",
+            requiresRelogin: 需要重新登录,
+            method: req.method,
+            path: req.path,
+          }),
+        ],
+      );
+    }
+    await client.query("COMMIT");
+    return { ...账号, requiresRelogin: 需要重新登录 };
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 async function 保存内部账号(
@@ -3642,6 +3753,25 @@ function 抛出账号联系电话冲突错误(error: unknown): void {
       /ux_users_phone_normalized_unique|phone/i.test(record.message || ""))
   ) {
     throw Object.assign(new Error("联系电话已被其他账号使用，请更换。"), { statusCode: 409 });
+  }
+}
+
+function 校验登录用户名格式(value: string): string {
+  const 名称 = value.trim();
+  if (!名称) return "请输入登录用户名。";
+  if (名称.length < 3 || 名称.length > 64) return "登录用户名长度必须为 3 至 64 位。";
+  if (!/^[A-Za-z0-9._@-]+$/.test(名称)) return "登录用户名仅支持字母、数字及 . _ - @。";
+  return "";
+}
+
+function 抛出账号用户名冲突错误(error: unknown): void {
+  const record = error as { code?: string; constraint?: string; message?: string };
+  if (
+    record.code === "23505" &&
+    (record.constraint === "users_username_key" ||
+      /users_username_key|username/i.test(record.message || ""))
+  ) {
+    throw Object.assign(new Error("登录用户名已被其他账号使用，请更换。"), { statusCode: 409 });
   }
 }
 
@@ -3996,7 +4126,8 @@ async function 校验渠道商维护范围(
       COALESCE(p.extra_json->>'cooperationLevel', p.extra_json->>'level', '') AS cooperation_level
     FROM channel.partners p
     LEFT JOIN org.regions reg ON reg.id = p.region_id
-    WHERE p.id::text = $1 OR p.v2_source_id = $1 OR p.partner_code = $1
+    WHERE (p.id::text = $1 OR p.v2_source_id = $1 OR p.partner_code = $1)
+      AND p.deleted_at IS NULL
     LIMIT 1
     `,
     [id],
@@ -4115,6 +4246,8 @@ interface 审批审计参数 {
   reason: string;
   approvalStage?: string;
   resubmitted?: boolean;
+  动作?: string;
+  说明?: string;
 }
 
 /** 审批留痕按实际业务域归集，保证客户、订单、渠道和后台管理分类都能检索到。 */
@@ -4127,13 +4260,24 @@ async function 写入审批审计(db: Pool | PoolClient, 参数信息: 审批审
         : 参数信息.targetType === "partner"
           ? "partner"
           : "channel_account";
-  const 动作 = 参数信息.resubmitted
-    ? "approval.resubmitted"
-    : 参数信息.status === "pending"
-      ? "approval.region_approved"
-      : 参数信息.status === "approved"
-        ? "approval.approved"
-        : "approval.rejected";
+  const 动作 =
+    参数信息.动作 ||
+    (参数信息.resubmitted
+      ? "approval.resubmitted"
+      : 参数信息.status === "pending"
+        ? "approval.region_approved"
+        : 参数信息.status === "approved"
+          ? "approval.approved"
+          : "approval.rejected");
+  const 说明 =
+    参数信息.说明 ||
+    (参数信息.resubmitted
+      ? "审批事项已重新提交"
+      : 参数信息.status === "pending"
+        ? "区管初审通过，进入下一审批阶段"
+        : 参数信息.status === "approved"
+          ? "审批已通过"
+          : "审批已驳回");
   await db.query(
     `
     INSERT INTO audit.audit_logs(
@@ -4157,13 +4301,7 @@ async function 写入审批审计(db: Pool | PoolClient, 参数信息: 审批审
       参数信息.targetType,
       参数信息.approvalId,
       参数信息.targetName || 参数信息.targetId || "审批事项",
-      参数信息.resubmitted
-        ? "审批事项已重新提交"
-        : 参数信息.status === "pending"
-          ? "区管初审通过，进入下一审批阶段"
-          : 参数信息.status === "approved"
-            ? "审批已通过"
-            : "审批已驳回",
+      说明,
       JSON.stringify({
         status: 参数信息.status,
         reason: 参数信息.reason,
@@ -4409,7 +4547,14 @@ async function 保存V2渠道商(
       ? await client.query<{ id: string }>("SELECT $1::uuid::text AS id", [受控区域编号])
       : regionName
         ? await client.query<{ id: string }>(
-            `SELECT id::text AS id FROM org.regions WHERE region_name = $1 OR region_code = $1 LIMIT 1`,
+            `
+            SELECT id::text AS id
+            FROM org.regions
+            WHERE status_code = 'active'
+              AND (region_name = $1 OR region_code = $1)
+            ORDER BY region_level DESC, id
+            LIMIT 1
+            `,
             [regionName],
           )
         : { rows: [] as Array<{ id: string }> };
@@ -5041,6 +5186,7 @@ async function 查询渠道商简介(
       LIMIT 1
     ) pp ON true
     WHERE p.id = $1::uuid
+      AND p.deleted_at IS NULL
     `,
     [partnerUuid],
   );
@@ -5424,6 +5570,98 @@ async function 写入渠道商审批待办(
   });
 }
 
+/** 批量导入客户报备只负责提交，审批结果仍由审核中心统一推进。 */
+async function 写入导入报备审批待办(
+  db: Pool | PoolClient,
+  参数: {
+    报备UUID: string;
+    报备编号: string;
+    客户名称: string;
+    渠道UUID: string;
+    渠道编号: string;
+    负责人UUID: string;
+    区域名称: string;
+    输入: 字典;
+    当前用户: 当前业务用户 | null;
+  },
+): Promise<void> {
+  const result = await db.query<{ id: string }>(
+    `
+    INSERT INTO ops.approvals (
+      v2_source_id, approval_type_code, target_type, target_id, applicant_user_id,
+      applicant_partner_id, status_code, created_at, updated_at, extra_json
+    )
+    VALUES ($1, 'registration', 'registration', $2::uuid, $3::uuid, $4::uuid, 'pending', now(), now(), $5::jsonb)
+    ON CONFLICT (v2_source_id) DO UPDATE
+    SET status_code = 'pending',
+        applicant_user_id = EXCLUDED.applicant_user_id,
+        applicant_partner_id = EXCLUDED.applicant_partner_id,
+        updated_at = now(),
+        extra_json = ops.approvals.extra_json || EXCLUDED.extra_json
+    RETURNING id::text AS id
+    `,
+    [
+      `registration:${参数.报备UUID}`,
+      参数.报备UUID,
+      参数.负责人UUID || null,
+      参数.渠道UUID || null,
+      JSON.stringify({
+        status: "pending",
+        type: "registration",
+        targetType: "registration",
+        targetName: 参数.客户名称,
+        customerName: 参数.客户名称,
+        targetNo: 参数.报备编号,
+        targetPartnerId: 参数.渠道编号,
+        targetPartnerName: 读取对象文本(参数.输入, "partnerName"),
+        region: 参数.区域名称 || 读取对象文本(参数.输入, "region"),
+        industry: 读取对象文本(参数.输入, "industry"),
+        contact: 读取对象文本(参数.输入, "contact"),
+        phone: 读取对象文本(参数.输入, "phone"),
+        createdBy: 参数.当前用户?.displayName || 参数.当前用户?.username || "批量导入",
+        source: "批量导入",
+      }),
+    ],
+  );
+  const approvalId = result.rows[0]?.id || "";
+  if (!approvalId) throw new Error("客户报备审批待办创建失败。");
+  await db.query(
+    `
+    INSERT INTO ops.approval_events (approval_id, event_code, to_status_code, reason, extra_json)
+    VALUES ($1::uuid, 'submit', 'pending', '批量导入提交客户报备审核', $2::jsonb)
+    `,
+    [
+      approvalId,
+      JSON.stringify({
+        actorName: 参数.当前用户?.displayName || 参数.当前用户?.username || "批量导入",
+        source: "批量导入",
+      }),
+    ],
+  );
+  await 写入统一提醒发件箱事件(db, {
+    事件类型: "crm.registration.approval.pending",
+    聚合编号: 参数.报备UUID,
+    聚合类型: "registration",
+    载荷: {
+      approvalId,
+      registrationId: 参数.报备UUID,
+      ownerUserId: 参数.负责人UUID || "",
+      partnerId: 参数.渠道UUID || "",
+    },
+  });
+  await 写入审批审计(db, {
+    actor: 参数.当前用户,
+    approvalId,
+    targetType: "registration",
+    targetId: 参数.报备UUID,
+    targetName: 参数.客户名称,
+    status: "pending",
+    reason: "批量导入提交客户报备审核",
+    动作: "approval.submitted",
+    说明: "批量导入客户报备，已提交审批",
+  });
+}
+
 async function 写入统一提醒发件箱事件(
   db: Pool | PoolClient,
   参数: { 事件类型: string; 聚合类型: string; 聚合编号: string; 载荷: 字典 },
@@ -5513,7 +5751,8 @@ async function 保存渠道商员工(
     if (业务角色代码) {
       await 同步渠道成员业务角色(client, partnerUuid, userUuid, 业务角色代码, 当前用户 || null);
     }
-    if (成员状态文本 === "pending") {
+    // 批量导入再次覆盖存量待审批账号时只更新资料，不能重复提交审批和发送提醒。
+    if (成员状态文本 === "pending" && !staffId) {
       const 申请人UUID = 当前用户?.username ? await 查找用户UUID(client, 当前用户.username) : null;
       await 写入账号审批待办(client, {
         账号UUID: userUuid,
@@ -7256,7 +7495,8 @@ async function 查找渠道商UUID(pool: Pick<Pool, "query">, id: string): Promi
     `
     SELECT id::text AS id
     FROM channel.partners
-    WHERE id::text = $1 OR v2_source_id = $1 OR partner_code = $1 OR extra_json->>'id' = $1
+    WHERE (id::text = $1 OR v2_source_id = $1 OR partner_code = $1 OR extra_json->>'id' = $1)
+      AND deleted_at IS NULL
     LIMIT 1
     `,
     [id],
@@ -7357,7 +7597,12 @@ function 生成导入模板Excel(type: V2导入类型): Buffer {
   const template = V2导入模板[type];
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet([template.headers, template.example]);
-  ws["!cols"] = template.headers.map(() => ({ wch: 20 }));
+  ws["!cols"] = template.headers.map((header, index) => ({
+    wch: index === 0 ? 36 : ["统一社会信用代码", "经营范围"].includes(header) ? 32 : 20,
+  }));
+  ws["!autofilter"] = {
+    ref: `A1:${XLSX.utils.encode_col(template.headers.length - 1)}2`,
+  };
   XLSX.utils.book_append_sheet(wb, ws, template.sheetName);
 
   if (type === "partners") {
@@ -7596,6 +7841,9 @@ async function 执行导入Excel(
         before: 差异.before,
         after: 差异.after,
       };
+      const 新增提示 = ["partners", "staff", "registrations"].includes(type)
+        ? "已新增，待审批"
+        : "已新增";
       if (result === "updated") {
         results.updated++;
         results.rows.push({
@@ -7609,7 +7857,7 @@ async function 执行导入Excel(
         results.rows.push({
           row: row.rowIndex,
           status: "created",
-          message: "已新增",
+          message: 新增提示,
           ...结果附加字段,
         });
       } else if (result === "profile-updated") {
@@ -7627,7 +7875,7 @@ async function 执行导入Excel(
         results.rows.push({
           row: row.rowIndex,
           status: "created",
-          message: "已新增并写入简介资料",
+          message: `${新增提示}并写入简介资料`,
           ...结果附加字段,
         });
       }
@@ -8055,6 +8303,7 @@ const 导入字段最大长度: Record<string, number> = {
   notes: 2000,
   remark: 2000,
   serviceAreas: 1000,
+  mainIndustry: 1000,
   customerIndustries: 1000,
 };
 
@@ -8331,23 +8580,22 @@ async function 写入导入行(
   item: 字典,
   当前用户: 当前业务用户 | null,
 ): Promise<"created" | "updated" | "profile-created" | "profile-updated"> {
-  if (type === "partners") return 写入导入渠道商(pool, item);
+  if (type === "partners") return 写入导入渠道商(pool, item, 当前用户);
   if (type === "staff") return 写入导入员工(pool, item, 当前用户);
-  if (type === "registrations") return 写入导入报备(pool, item);
+  if (type === "registrations") return 写入导入报备(pool, item, 当前用户);
   return 写入导入商机(pool, item);
 }
 
 async function 写入导入渠道商(
   pool: Pool,
   item: 字典,
+  当前用户: 当前业务用户 | null,
 ): Promise<"created" | "updated" | "profile-created" | "profile-updated"> {
   const name = 读取对象文本(item, "name");
   const existing = await 查询渠道商按名称(pool, name);
   const code = existing?.id || 生成导入编号("P");
-  const 保留状态 =
-    existing && ["pending", "rejected"].includes(existing.statusCode || "")
-      ? existing.statusCode
-      : "active";
+  // 存量批次只更新资料，不改变审批状态；新增批次必须从待审批开始。
+  const 保留状态 = existing?.statusCode || "pending";
   const regionId = await 确保区域(pool, 读取对象文本(item, "region"));
   const extra = {
     ...item,
@@ -8390,28 +8638,57 @@ async function 写入导入渠道商(
       ],
     );
   } else {
-    await pool.query(
-      `
-      INSERT INTO channel.partners (
-        v2_source_id, partner_code, partner_name, normalized_name, partner_level_code,
-        region_id, city_name, contact_name, contact_phone, contact_email, status_code,
-        joined_on, extra_json
-      )
-      VALUES ($1, $1, $2, $3, 'none', $4::uuid, NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''), NULLIF($8, '')::citext, $10, now()::date, $9::jsonb)
-      `,
-      [
-        code,
-        name,
-        migrationNormalizedName(name),
-        regionId,
-        读取对象文本(item, "city"),
-        读取对象文本(item, "contact"),
-        读取对象文本(item, "phone"),
-        读取对象文本(item, "email"),
-        JSON.stringify(extra),
-        保留状态,
-      ],
-    );
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const inserted = await client.query<{ id: string }>(
+        `
+        INSERT INTO channel.partners (
+          v2_source_id, partner_code, partner_name, normalized_name, partner_level_code,
+          region_id, city_name, contact_name, contact_phone, contact_email, status_code,
+          joined_on, extra_json
+        )
+        VALUES ($1, $1, $2, $3, 'none', $4::uuid, NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''), NULLIF($8, '')::citext, $10, now()::date, $9::jsonb)
+        RETURNING id::text AS id
+        `,
+        [
+          code,
+          name,
+          migrationNormalizedName(name),
+          regionId,
+          读取对象文本(item, "city"),
+          读取对象文本(item, "contact"),
+          读取对象文本(item, "phone"),
+          读取对象文本(item, "email"),
+          JSON.stringify(extra),
+          保留状态,
+        ],
+      );
+      const 渠道UUID = inserted.rows[0]?.id || "";
+      if (!渠道UUID) throw new Error("渠道商导入写入失败。");
+      const 申请人UUID = 当前用户?.username ? await 查找用户UUID(client, 当前用户.username) : null;
+      await 写入渠道商审批待办(client, {
+        渠道UUID,
+        渠道编号: code,
+        申请人UUID,
+        输入: item,
+        当前用户,
+      });
+      await 写入渠道商审计(client, {
+        action: "partner.create",
+        actor: 当前用户,
+        partnerId: code,
+        partnerName: name,
+        after: { ...extra, status: 保留状态 },
+        message: "批量导入新增渠道商，已提交审批",
+      });
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   const profile = 构建导入渠道简介(item);
@@ -8431,7 +8708,9 @@ async function 写入导入员工(
     仅生效: true,
   });
   if (!partner) throw new Error("渠道商不存在。");
-  const existing = await 查询V2用户(pool, 读取对象文本(item, "username"));
+  const existing = await 查询V2用户(pool, 读取对象文本(item, "username"), true);
+  // 新增员工必须走审批；存量员工导入只更新资料，不改变现有账号状态。
+  const 目标状态 = existing?.status || "pending";
   await 保存渠道商员工(
     pool,
     partner.id,
@@ -8443,14 +8722,18 @@ async function 写入导入员工(
       partnerName: partner.name,
       region: partner.region,
       bigRegion: partner.bigRegion,
-      status: 读取对象文本(item, "status") || "active",
+      status: 目标状态,
     },
     当前用户,
   );
   return existing ? "updated" : "created";
 }
 
-async function 写入导入报备(pool: Pool, item: 字典): Promise<"created" | "updated"> {
+async function 写入导入报备(
+  pool: Pool,
+  item: 字典,
+  当前用户: 当前业务用户 | null,
+): Promise<"created" | "updated"> {
   const partner = await 查询渠道商按名称(pool, 读取对象文本(item, "partnerName"), {
     仅生效: true,
   });
@@ -8471,6 +8754,7 @@ async function 写入导入报备(pool: Pool, item: 字典): Promise<"created" |
   const code = existing?.id || 生成导入编号("REG");
   const 报备业务编号 = existing ? "" : await 生成导入业务编号(pool, "registration", staff.username);
   const now = new Date().toISOString();
+  const 目标状态 = existing?.statusCode || "pending";
   const extra = {
     ...item,
     id: 报备业务编号 || code,
@@ -8485,12 +8769,16 @@ async function 写入导入报备(pool: Pool, item: 字典): Promise<"created" |
     assignedStaffId: staff.id,
     assignedStaffName: staff.name,
     region: partner.region,
-    status: "approved",
-    approvedAt: now,
-    approvedBy: "import",
+    status: 目标状态,
+    approvedAt: existing?.approvedAt ? String(existing.approvedAt) : "",
+    approvedBy: 目标状态 === "approved" ? "import" : "",
     createdBy: staff.id,
     createdByName: staff.name,
-    expireAt: new Date(Date.now() + 180 * 24 * 60 * 60 * 1000).toISOString(),
+    expireAt:
+      existing?.expireAt ||
+      (目标状态 === "approved"
+        ? new Date(Date.now() + 180 * 24 * 60 * 60 * 1000).toISOString()
+        : ""),
   };
   if (existing) {
     await pool.query(
@@ -8500,26 +8788,58 @@ async function 写入导入报备(pool: Pool, item: 字典): Promise<"created" |
           partner_id = $3::uuid,
           owner_user_id = $4::uuid,
           region_id = $5::uuid,
-          status_code = 'approved',
-          approved_at = COALESCE(approved_at, now()),
+          status_code = $7,
+          approved_at = CASE WHEN $7 = 'approved' THEN COALESCE(approved_at, now()) ELSE approved_at END,
           updated_at = now(),
           extra_json = extra_json || $6::jsonb
       WHERE id = $1::uuid
       `,
-      [existing.uuid, customerId, partner.uuid, staff.uuid, regionId, JSON.stringify(extra)],
+      [
+        existing.uuid,
+        customerId,
+        partner.uuid,
+        staff.uuid,
+        regionId,
+        JSON.stringify(extra),
+        目标状态,
+      ],
     );
     return "updated";
   }
-  await pool.query(
-    `
-    INSERT INTO crm.registrations (
-      v2_source_id, registration_no, customer_id, partner_id, owner_user_id, region_id,
-      status_code, submitted_at, approved_at, created_at, updated_at, extra_json
-    )
-    VALUES ($1, $2, $3::uuid, $4::uuid, $5::uuid, $6::uuid, 'approved', now(), now(), now(), now(), $7::jsonb)
-    `,
-    [code, 报备业务编号, customerId, partner.uuid, staff.uuid, regionId, JSON.stringify(extra)],
-  );
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const inserted = await client.query<{ id: string }>(
+      `
+      INSERT INTO crm.registrations (
+        v2_source_id, registration_no, customer_id, partner_id, owner_user_id, region_id,
+        status_code, submitted_at, approved_at, created_at, updated_at, extra_json
+      )
+      VALUES ($1, $2, $3::uuid, $4::uuid, $5::uuid, $6::uuid, 'pending', now(), NULL, now(), now(), $7::jsonb)
+      RETURNING id::text AS id
+      `,
+      [code, 报备业务编号, customerId, partner.uuid, staff.uuid, regionId, JSON.stringify(extra)],
+    );
+    const 报备UUID = inserted.rows[0]?.id || "";
+    if (!报备UUID) throw new Error("客户报备导入写入失败。");
+    await 写入导入报备审批待办(client, {
+      报备UUID,
+      报备编号: 报备业务编号 || code,
+      客户名称: 读取对象文本(item, "customer"),
+      渠道UUID: partner.uuid,
+      渠道编号: partner.id,
+      负责人UUID: staff.uuid,
+      区域名称: partner.region,
+      输入: { ...item, partnerName: partner.name },
+      当前用户,
+    });
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
   return "created";
 }
 
@@ -8638,6 +8958,7 @@ function 构建导入渠道简介(item: 字典): 字典 {
         "qualifications",
         "typicalCustomers",
         "serviceAreas",
+        "mainIndustry",
       ].includes(column.key)
     ) {
       profile[column.key] = 拆分导入列表(value);
@@ -8721,7 +9042,10 @@ async function 查询已通过报备(pool: Pool, customerName: string): Promise<
     SELECT
       r.id::text AS uuid,
       COALESCE(r.registration_no, r.v2_source_id, r.id::text) AS id,
-      c.customer_name AS "customerName"
+      c.customer_name AS "customerName",
+      r.status_code AS "statusCode",
+      r.approved_at AS "approvedAt",
+      COALESCE(r.extra_json->>'expireAt', '') AS "expireAt"
     FROM crm.registrations r
     JOIN crm.customers c ON c.id = r.customer_id
     WHERE c.normalized_name = $1
@@ -8744,7 +9068,10 @@ async function 查询报备按客户(
     SELECT
       r.id::text AS uuid,
       COALESCE(r.registration_no, r.v2_source_id, r.id::text) AS id,
-      c.customer_name AS "customerName"
+      c.customer_name AS "customerName",
+      r.status_code AS "statusCode",
+      r.approved_at AS "approvedAt",
+      COALESCE(r.extra_json->>'expireAt', '') AS "expireAt"
     FROM crm.registrations r
     JOIN crm.customers c ON c.id = r.customer_id
     WHERE c.normalized_name = $1

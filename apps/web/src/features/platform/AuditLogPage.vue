@@ -279,6 +279,7 @@ const 对象类型中文映射: Record<string, string> = {
 const 变更字段中文映射: Record<string, string> = {
   id: "编号",
   uuid: "编号",
+  username: "登录用户名",
   name: "名称",
   displayName: "姓名",
   title: "标题",
@@ -287,6 +288,8 @@ const 变更字段中文映射: Record<string, string> = {
   totalAmount: "总金额",
   customer: "客户",
   customerName: "客户名称",
+  changeReason: "变更原因",
+  assignedRegionManagerName: "区管销售",
   region: "区域",
   regionId: "所属区域",
   regionName: "所属区域",
@@ -520,6 +523,10 @@ const 动作词中文映射: Record<string, string> = {
   create: "新建业务记录",
   update: "更新业务记录",
   delete: "删除业务记录",
+  "delete.direct": "直接删除业务记录",
+  "delete.requested": "提交删除审批",
+  "delete.approved": "删除审批通过",
+  "delete.rejected": "删除审批驳回",
   login: "账号登录",
   logout: "退出登录",
   export: "导出数据",
@@ -555,6 +562,7 @@ const 动作词中文映射: Record<string, string> = {
   "channel_member.disabled": "渠道成员停用",
   "channel_member.archived": "渠道成员归档",
   "channel_member.business_role_synced": "渠道成员业务角色同步",
+  "account.username_updated": "登录用户名修改",
   "business_role.created": "业务角色创建",
   "member_business_role.assigned": "成员业务角色分配",
   "member_business_role.expired": "成员业务角色到期",
@@ -570,7 +578,10 @@ const 动作词中文映射: Record<string, string> = {
   "certification.extended": "证书延期",
   "certification_template.created": "证书模板创建",
   "opportunity.updated": "商机资料更新",
+  "opportunity.region_manager_changed": "商机区管销售变更",
   "opportunity.owner_transferred": "商机负责人转移",
+  "registration.channel_changed": "客户归属渠道变更",
+  "registration.owner_transferred": "客户销售负责人变更",
   "assignment.created": "分配任务创建",
   "assignment.updated": "分配任务更新",
   "assignment.expired": "分配任务到期",
@@ -1236,8 +1247,46 @@ async function 加载() {
 
 <style scoped>
 .审计布局 {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 12px;
+  /* 通栏画板高度固定，审计内容（主表 + 查重 + 服务状态）高于画板时，
+     必须让这一层在画板内滚动，否则底部分页会被 overflow:hidden 裁掉。 */
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+/* 审计主面板占满可视区域：表体内部滚动，分页固定在面板底部常驻可见；
+   查重周报与服务状态放在下方，滚动审计区域即可查看。 */
+.审计布局 > .panel:first-child {
+  flex: 0 0 auto;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.审计布局 > .panel:first-child > .panel-head,
+.审计布局 > .panel:first-child > .审计筛选条 {
+  flex: 0 0 auto;
+}
+
+.审计布局 > .panel:first-child > .panel-body.flush {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.审计布局 > .panel:first-child .table-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
 }
 
 .审计布局 .panel-head {
@@ -1253,11 +1302,6 @@ async function 加载() {
 .管理信息网格 .查重周报 {
   order: -1;
   margin-top: 0;
-}
-
-.审计布局 .table-wrap {
-  max-height: 560px;
-  overflow-y: auto;
 }
 
 .审计日期输入 {

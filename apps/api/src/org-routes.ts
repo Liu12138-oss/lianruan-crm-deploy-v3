@@ -28,6 +28,10 @@ export function 创建组织路由(参数: 组织路由参数): Router {
     storage: multer.memoryStorage(),
     limits: { fileSize: 5 * 1024 * 1024 },
   }).single("file");
+  const 上传证书体系文件 = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 12 * 1024 * 1024 },
+  }).single("file");
   let service = 参数.service;
   const 获取服务 = (): 组织数据服务 => {
     if (!service)
@@ -52,6 +56,62 @@ export function 创建组织路由(参数: 组织路由参数): Router {
         res.json(
           创建成功响应({ data: await 处理(req), requestId: req.requestId, build: 参数.build }),
         );
+      } catch (error) {
+        next(error);
+      }
+    };
+  const 读取证书主体 = async (req: Request) => {
+    断言组织已启用(参数);
+    const 会话参数 = { sessionSecret: 参数.sessionSecret, ...(参数.env ? { env: 参数.env } : {}) };
+    const username = 读取请求会话用户名(req, 会话参数);
+    const role = String(读取请求会话角色(req, 会话参数) || "");
+    if (!username) throw new 应用错误("ORG_AUTH_REQUIRED", "请先登录后再访问证书数据。", 401);
+    if (!["superadmin", "region_manager", "admin"].includes(role || ""))
+      throw new 应用错误(
+        "ORG_CERTIFICATION_PERMISSION_DENIED",
+        "只有超级管理员和区域管理员可以维护证书。",
+        403,
+      );
+    const actor: 组织操作人 = { username, requestId: req.requestId, role };
+    const partnerIds = role === "superadmin" ? undefined : await 获取服务().读取证书伙伴范围(username);
+    if (role !== "superadmin" && !partnerIds?.length)
+      throw new 应用错误(
+        "ORG_CERTIFICATION_SCOPE_EMPTY",
+        "当前账号没有可维护的区域渠道范围。",
+        403,
+      );
+    return { actor: { ...actor, ...(role === "admin" ? { role: "region_manager" } : {}) }, partnerIds };
+  };
+  const 执行证书读取 = <T>(处理: (req: Request, partnerIds?: string[]) => Promise<T>) =>
+    async (req: Request, res: any, next: (error: unknown) => void) => {
+      try {
+        const 身份 = await 读取证书主体(req);
+        res.json(
+          创建成功响应({
+            data: await 处理(req, 身份.partnerIds),
+            requestId: req.requestId,
+            build: 参数.build,
+          }),
+        );
+      } catch (error) {
+        next(error);
+      }
+    };
+  const 执行证书写入 = <T>(
+    处理: (req: Request, actor: 组织操作人, partnerIds?: string[]) => Promise<T>,
+  ) =>
+    async (req: Request, res: any, next: (error: unknown) => void) => {
+      try {
+        if (!读取开关(参数.env, "V3_ORGANIZATION_WRITE_ENABLED"))
+          throw new 应用错误("ORG_WRITE_DISABLED", "证书维护当前为只读观察模式。", 403);
+        const 身份 = await 读取证书主体(req);
+        if (身份.partnerIds && !身份.partnerIds.length)
+          throw new 应用错误("ORG_CERTIFICATION_SCOPE_EMPTY", "当前账号没有可维护的渠道范围。", 403);
+        const service = 获取服务();
+        const result = await 执行组织幂等写入(req, service, 身份.actor, () =>
+          处理(req, 身份.actor, 身份.partnerIds),
+        );
+        res.json(创建成功响应({ data: result, requestId: req.requestId, build: 参数.build }));
       } catch (error) {
         next(error);
       }
@@ -386,10 +446,17 @@ export function 创建组织路由(参数: 组织路由参数): Router {
   );
   router.get(
     "/certification-templates",
-    执行(async (req) => {
-      断言组织已启用(参数);
-      读取主体(req);
-      return 获取服务().查询证书模板(读取查询文本(req, "category"));
+    执行证书读取(async (req) => {
+      const 类别 = 读取查询文本(req, "category");
+      const 认证族 = 读取查询文本(req, "family");
+      const 等级 = 读取查询文本(req, "level");
+      const 方向编码 = 读取查询文本(req, "directionCode");
+      return 获取服务().查询证书模板({
+        ...(类别 ? { category: 类别 } : {}),
+        ...(认证族 ? { family: 认证族 } : {}),
+        ...(等级 ? { level: 等级 } : {}),
+        ...(方向编码 ? { directionCode: 方向编码 } : {}),
+      });
     }),
   );
   router.post(
@@ -402,32 +469,46 @@ export function 创建组织路由(参数: 组织路由参数): Router {
   );
   router.get(
     "/member-certifications",
-    执行(async (req) => {
-      断言组织已启用(参数);
-      读取主体(req);
+    执行证书读取(async (req, partnerIds) => {
       const 筛选: {
         orgUnitId?: string;
         partnerId?: string;
         regionId?: string;
         category?: string;
+        family?: string;
+        level?: string;
+        directionCode?: string;
+        issueStatus?: string;
         templateName?: string;
+        partnerIds?: string[];
       } = {};
       const 部门 = 读取查询文本(req, "orgUnitId");
       const 渠道 = 读取查询文本(req, "partnerId");
       const 区域 = 读取查询文本(req, "regionId");
       const 类别 = 读取查询文本(req, "category");
+      const 认证族 = 读取查询文本(req, "family");
+      const 等级 = 读取查询文本(req, "level");
+      const 方向编码 = 读取查询文本(req, "directionCode");
+      const 发证状态 = 读取查询文本(req, "issueStatus");
       const 证书名 = 读取查询文本(req, "templateName");
       if (部门) 筛选.orgUnitId = 部门;
       if (渠道) 筛选.partnerId = 渠道;
       if (区域) 筛选.regionId = 区域;
       if (类别) 筛选.category = 类别;
+      if (认证族) 筛选.family = 认证族;
+      if (等级) 筛选.level = 等级;
+      if (方向编码) 筛选.directionCode = 方向编码;
+      if (发证状态) 筛选.issueStatus = 发证状态;
       if (证书名) 筛选.templateName = 证书名;
+      if (partnerIds) 筛选.partnerIds = partnerIds;
       return 获取服务().查询成员证书(读取查询文本(req, "userId"), 筛选);
     }),
   );
   router.post(
     "/users/:userId/certifications",
-    执行写入((req, 主体) => 获取服务().颁发证书(读取标识(req, "userId"), 读取对象(req), 主体)),
+    执行证书写入((req, 主体, partnerIds) =>
+      获取服务().颁发证书(读取标识(req, "userId"), 读取对象(req), 主体, partnerIds),
+    ),
   );
   router.delete(
     "/users/:userId",
@@ -442,11 +523,63 @@ export function 创建组织路由(参数: 组织路由参数): Router {
   );
   router.put(
     "/member-certifications/:id/extend",
-    执行写入((req, 主体) => 获取服务().延期证书(读取标识(req, "id"), 读取对象(req), 主体)),
+    执行证书写入((req, 主体, partnerIds) =>
+      获取服务().延期证书(读取标识(req, "id"), 读取对象(req), 主体, partnerIds),
+    ),
   );
   router.put(
     "/member-certifications/:id/revoke",
-    执行写入((req, 主体) => 获取服务().撤销证书(读取标识(req, "id"), 读取对象(req), 主体)),
+    执行证书写入((req, 主体, partnerIds) =>
+      获取服务().撤销证书(读取标识(req, "id"), 读取对象(req), 主体, partnerIds),
+    ),
+  );
+  router.put(
+    "/member-certifications/:id",
+    执行证书写入((req, 主体, partnerIds) =>
+      获取服务().更新成员证书(读取标识(req, "id"), 读取对象(req), 主体, partnerIds),
+    ),
+  );
+  router.delete(
+    "/member-certifications/:id",
+    执行证书写入((req, 主体, partnerIds) =>
+      获取服务().删除成员证书(读取标识(req, "id"), 读取对象(req), 主体, partnerIds),
+    ),
+  );
+  router.post(
+    "/member-certifications/import/preview",
+    执行证书读取(async (req, partnerIds) => {
+      const rows = 读取对象(req).rows;
+      if (!Array.isArray(rows)) throw new 应用错误("ORG_CERT_IMPORT_INVALID", "导入行格式不正确。", 400);
+      return 获取服务().查询证书导入行(rows as Record<string, unknown>[], partnerIds);
+    }),
+  );
+  router.post(
+    "/member-certifications/import/execute",
+    执行证书写入(async (req, 主体, partnerIds) => {
+      const rows = 读取对象(req).rows;
+      if (!Array.isArray(rows)) throw new 应用错误("ORG_CERT_IMPORT_INVALID", "导入行格式不正确。", 400);
+      return 获取服务().执行证书导入(rows as Record<string, unknown>[], 主体, partnerIds);
+    }),
+  );
+  router.post(
+    "/member-certifications/import/workbook/preview",
+    上传证书体系文件,
+    执行证书读取(async (req, partnerIds) => {
+      const 文件 = (req as Request & { file?: Express.Multer.File }).file;
+      if (!文件?.buffer?.length)
+        throw new 应用错误("ORG_CERT_WORKBOOK_REQUIRED", "请选择联软认证体系 Excel。", 400);
+      return 获取服务().预览认证体系表(文件.buffer, partnerIds);
+    }),
+  );
+  router.post(
+    "/member-certifications/import/workbook/execute",
+    上传证书体系文件,
+    执行证书写入(async (req, 主体, partnerIds) => {
+      const 文件 = (req as Request & { file?: Express.Multer.File }).file;
+      if (!文件?.buffer?.length)
+        throw new 应用错误("ORG_CERT_WORKBOOK_REQUIRED", "请选择联软认证体系 Excel。", 400);
+      return 获取服务().执行认证体系表导入(文件.buffer, 主体, partnerIds);
+    }),
   );
   router.get(
     "/admin-accounts/unassigned",

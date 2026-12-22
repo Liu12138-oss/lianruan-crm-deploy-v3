@@ -95,18 +95,21 @@ describe("双报价体系与转单履约接口", () => {
       渠道账号.id,
       `${测试批次}-标准商机`,
       `${测试批次}-标准客户`,
+      区管账号.id,
     );
     渠道商机编号 = await 创建商机(
       一级渠道,
       渠道账号.id,
       `${测试批次}-渠道商机`,
       `${测试批次}-渠道客户`,
+      区管账号.id,
     );
     二级商机编号 = await 创建商机(
       二级渠道,
       超级管理员账号,
       `${测试批次}-二级商机`,
       `${测试批次}-二级客户`,
+      区管账号.id,
     );
   });
 
@@ -181,6 +184,43 @@ describe("双报价体系与转单履约接口", () => {
       .get(`/api/quotes/${标准报价编号}/profit-calculation`)
       .expect(409);
     expect(内部收益.body.error.code).toBe("V3_STANDARD_QUOTE_PROFIT_HIDDEN");
+  });
+
+  it("快速报价按当前渠道解析区域与层级，并隐藏标准价和其他层级价", async () => {
+    const 一级 = await 渠道管理员
+      .post("/api/quotes/quick-preview")
+      .send({ endpoints: 10, productIds: [功能编号] })
+      .expect(200);
+    expect(一级.body.data.quickQuote).toBe(true);
+    expect(一级.body.data.定价上下文.渠道层级).toBe("primary");
+    expect(一级.body.data.定价上下文.区域).toBe(`${测试批次}-区域`);
+    expect(一级.body.data).not.toHaveProperty("渠道价格参考");
+    expect(一级.body.data.items[0]).not.toHaveProperty("定价明细");
+    expect(一级.body.data.items[0]).not.toHaveProperty("publicUnitPrice");
+    expect(一级.body.data.items[0]).not.toHaveProperty("extraJson");
+    expect(Number(一级.body.data.items[0].单价)).toBe(5000);
+    expect(Number(一级.body.data.total)).toBe(5000);
+
+    const 二级账号 = await 创建账户("quick-secondary", "二级快速报价", "staff", "partner");
+    await 绑定渠道成员(二级渠道.id, 二级账号.id, "staff");
+    const 二级代理 = await 登录代理(二级账号.username);
+    const 二级 = await 二级代理
+      .post("/api/quotes/quick-preview")
+      .send({ endpoints: 10, productIds: [功能编号], region: "伪造区域" })
+      .expect(200);
+    expect(二级.body.data.定价上下文.渠道层级).toBe("secondary");
+    expect(二级.body.data.定价上下文.区域).toBe(`${测试批次}-区域`);
+    expect(Number(二级.body.data.items[0].单价)).toBe(5500);
+    expect(二级.body.data).not.toHaveProperty("渠道价格参考");
+
+    const 内部 = await 超级管理员
+      .post("/api/quotes/quick-preview")
+      .send({ endpoints: 10, productIds: [功能编号] })
+      .expect(200);
+    expect(内部.body.data.渠道价格参考.标准价).toBe(5000);
+    expect(内部.body.data.渠道价格参考.一级).toBe(5000);
+    expect(内部.body.data.渠道价格参考.二级).toBe(5500);
+    expect(内部.body.data.items[0].定价明细).toBeTruthy();
   });
 
   it("标准报价创建后类型不可切换，且渠道分销报价仍展示服务端取价", async () => {
@@ -688,6 +728,7 @@ describe("双报价体系与转单履约接口", () => {
     所有者编号: string,
     商机名称: string,
     客户名称: string,
+    区管销售编号: string,
   ): Promise<string> {
     const 客户 = await 连接池.query<{ id: string }>(
       `INSERT INTO crm.customers(customer_name,normalized_name,region_id,owner_user_id,owner_partner_id,status_code,extra_json)
@@ -700,10 +741,18 @@ describe("双报价体系与转单履约接口", () => {
     已创建客户编号.push(客户编号);
     const 商机 = await 连接池.query<{ id: string }>(
       `INSERT INTO crm.opportunities(
-         opportunity_no,customer_id,partner_id,owner_user_id,region_id,stage_code,status_code,business_type_code,extra_json
-       ) VALUES($1,$2::uuid,$3::uuid,$4::uuid,$5::uuid,'proposal','active','product',$6::jsonb)
+         opportunity_no,customer_id,partner_id,owner_user_id,region_id,stage_code,status_code,business_type_code,assigned_region_manager_user_id,extra_json
+       ) VALUES($1,$2::uuid,$3::uuid,$4::uuid,$5::uuid,'proposal','active','product',$7::uuid,$6::jsonb)
        RETURNING id::text AS id`,
-      [商机名称, 客户编号, 渠道.id, 所有者编号, 区域编号, JSON.stringify({ testTag: 测试批次 })],
+      [
+        商机名称,
+        客户编号,
+        渠道.id,
+        所有者编号,
+        区域编号,
+        JSON.stringify({ testTag: 测试批次 }),
+        区管销售编号,
+      ],
     );
     const 商机编号值 = 商机.rows[0]?.id;
     if (!商机编号值) throw new Error("创建测试商机失败。");

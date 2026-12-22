@@ -845,6 +845,9 @@ const MainLayout = {
           <div class="nav-item" v-if="isSuperAdmin" :class="{active:$route.path==='/message-rules'}" @click="go('/message-rules')">
             <span class="nav-icon">🔔</span> 提醒规则管理
           </div>
+          <div class="nav-item" v-if="isSuperAdmin" :class="{active:$route.path==='/webhook-integration'}" @click="go('/webhook-integration')">
+            <span class="nav-icon">🛰️</span> 业务事件外发
+          </div>
           <div class="nav-item" v-if="isSuperAdmin" :class="{active:$route.path.startsWith('/organization'), 'nav-item-disabled': !组织功能已启用, 'nav-item-readonly': 组织功能已启用 && !组织写入已启用}" :title="组织入口提示" @click="打开组织架构">
             <span class="nav-icon">🏛️</span> {{ 组织入口名称 }}
             <span class="nav-status">{{ 组织入口状态文案 }}</span>
@@ -1071,6 +1074,7 @@ const MainLayout = {
       '/openapi-integration': 'OpenAPI 对接',
       '/message-platform': '消息渠道配置',
       '/message-rules': '提醒规则管理',
+      '/webhook-integration': '业务事件外发',
       '/account-manage/staff-import': '员工导入',
     };
     const pageTitle = computed(() => {
@@ -2941,6 +2945,37 @@ function 当前用户可查看收益() {
   const roleCodes = Array.isArray(store.user?.roleCodes) ? store.user.roleCodes : [];
   return store.user?.role === 'superadmin' || roleCodes.includes('superadmin')
     || roleCodes.includes('region_manager') || (store.user?.role === 'admin' && !!store.user?.region);
+}
+
+// 业务事件外发接口使用独立路由和严格字段白名单，不能复用会自动附加 operatorId 的 apiRequest。
+async function webhookAdminRequest(method, endpoint, body = null) {
+  const headers = { 'Content-Type': 'application/json' };
+  const authToken = getAdminAuthToken();
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  const options = {
+    method,
+    headers,
+    credentials: 'include'
+  };
+  if (method !== 'GET' && body !== null) options.body = JSON.stringify(body);
+  const res = await window.fetch(`/api/integrations/webhooks${endpoint}`, options);
+  let payload = null;
+  try {
+    payload = await res.json();
+  } catch (err) {
+    payload = null;
+  }
+  if (!res.ok) {
+    if (res.status === 401) {
+      clearAdminLoginState();
+      if (window.location.hash !== '#/login') window.location.hash = '#/login';
+    }
+    const message = payload?.error?.message || payload?.message || `HTTP ${res.status}`;
+    const error = new Error(message);
+    error.code = payload?.error?.code || '';
+    throw error;
+  }
+  return payload?.data;
 }
 
 function 当前用户可冻结收益() {
@@ -20385,8 +20420,8 @@ const OrganizationWorkspace = {
             </div>
             <div class="form-item"><label class="form-label">证书到期日（可选）</label><input class="form-control" type="date" v-model="新建用户表单.certificateExpiresOn" /></div>
             <template v-if="新建用户表单.role === 'admin'">
-              <div class="form-item"><label class="form-label">所属大区</label><select class="form-control" v-model="新建用户表单.bigRegion"><option value="">请选择</option><option v-for="组 in BIG_REGIONS" :key="组.label" :value="组.label">{{ 组.label }}</option></select></div>
-              <div class="form-item"><label class="form-label">负责区域</label><select class="form-control" v-model="新建用户表单.region"><option value="">请选择</option><option v-for="区域 in (BIG_REGIONS.find(g => g.label === 新建用户表单.bigRegion) || { regions: [] }).regions" :key="区域" :value="区域">{{ 区域 }}</option></select></div>
+              <div class="form-item"><label class="form-label">所属大区</label><select class="form-control" v-model="新建用户表单.bigRegion"><option value="">全部大区</option><option v-for="组 in 新建用户大区列表" :key="组.id" :value="组.label">{{ 组.label }}</option></select></div>
+              <div class="form-item"><label class="form-label required">负责区域</label><select class="form-control" v-model="新建用户表单.region"><option value="">请选择负责区域</option><optgroup v-for="组 in 新建用户区域分组" :key="组.id" :label="组.label"><option v-for="区域 in 组.regions" :key="区域.id" :value="区域.label">{{ 区域.label }}</option></optgroup></select><div v-if="!新建用户全部区域.length" class="form-hint">当前没有可用的有效区域，请先在组织架构中维护区域主数据。</div></div>
             </template>
           </div>
         </div>
@@ -21801,6 +21836,23 @@ const OrganizationWorkspace = {
     const 编辑部门岗位列表 = computed(() =>
       新建用户表单.orgUnitId ? 岗位列表.value.filter((p) => p.orgUnitId === 新建用户表单.orgUnitId && p.statusCode === 'active') : []
     );
+    const 新建用户大区列表 = computed(() =>
+      区域列表.value
+        .filter((区域) => 区域.regionLevel === 'big_region')
+        .map((大区) => ({
+          id: 大区.id,
+          label: 大区.regionName,
+          regions: 区域列表.value
+            .filter((区域) => 区域.regionLevel === 'region' && 区域.parentRegionId === 大区.id)
+            .map((区域) => ({ id: 区域.id, label: 区域.regionName })),
+        }))
+    );
+    const 新建用户区域分组 = computed(() =>
+      新建用户大区列表.value
+        .filter((大区) => !新建用户表单.bigRegion || 大区.label === 新建用户表单.bigRegion)
+        .filter((大区) => 大区.regions.length > 0)
+    );
+    const 新建用户全部区域 = computed(() => 新建用户区域分组.value.flatMap((大区) => 大区.regions));
 
     function 角色中文(角色) {
       return { superadmin: '超级管理员', admin: '区域管理员', region_manager: '区域管理员', partner_admin: '企业管理员', staff: '员工' }[角色] || 角色 || '—';
@@ -22634,6 +22686,22 @@ const OrganizationWorkspace = {
       新建用户管理员角色Ids.value = [];
       新建用户弹窗打开.value = true;
     }
+    function 同步新建用户区域与部门() {
+      if (新建用户表单.role !== 'admin' || !新建用户表单.region) return;
+      const 选中区域 = 区域列表.value.find(
+        (区域) => 区域.regionLevel === 'region' && 区域.regionName === 新建用户表单.region,
+      );
+      const 所属大区 = 选中区域
+        ? 新建用户大区列表.value.find((大区) => 大区.id === 选中区域.parentRegionId)
+        : null;
+      if (所属大区 && 新建用户表单.bigRegion !== 所属大区.label) {
+        新建用户表单.bigRegion = 所属大区.label;
+      }
+      const 匹配部门 = 平铺组织列表.value.find(
+        (组织) => Boolean(组织.regionId) && 组织.unitName === 新建用户表单.region,
+      );
+      if (匹配部门) 新建用户表单.orgUnitId = 匹配部门.id;
+    }
     async function 提交新建用户() {
       if (!可写.value) return;
       if (!新建用户表单.username || !新建用户表单.name) {
@@ -22644,6 +22712,21 @@ const OrganizationWorkspace = {
       }
       if (!新建用户表单.orgUnitId) {
         ElementPlus.ElMessage.warning('请选择所属部门。'); return;
+      }
+      if (新建用户表单.role === 'admin' && !新建用户表单.region) {
+        ElementPlus.ElMessage.warning('请选择负责区域。'); return;
+      }
+      if (新建用户表单.role === 'admin') {
+        const 选中部门 = 平铺组织列表.value.find((组织) => 组织.id === 新建用户表单.orgUnitId);
+        const 选中区域 = 区域列表.value.find(
+          (区域) => 区域.regionLevel === 'region' && 区域.regionName === 新建用户表单.region,
+        );
+        if (!选中部门?.regionId) {
+          ElementPlus.ElMessage.warning('该部门尚未绑定正式区域，不能创建区域管理账号。请选择具体区域部门。'); return;
+        }
+        if (选中区域 && String(选中部门.regionId) !== String(选中区域.id)) {
+          ElementPlus.ElMessage.warning('所属部门与负责区域不一致，请选择该区域下的部门。'); return;
+        }
       }
       提交中.value = true;
       try {
@@ -22725,6 +22808,19 @@ const OrganizationWorkspace = {
     watch(渠道搜索词, (词) => {
       渠道树引用.value && 渠道树引用.value.filter(词);
     });
+
+    watch(() => 新建用户表单.region, 同步新建用户区域与部门);
+    watch(
+      () => 新建用户表单.bigRegion,
+      (大区) => {
+        if (新建用户表单.role !== 'admin' || !大区 || !新建用户表单.region) return;
+        const 选中区域 = 区域列表.value.find(
+          (区域) => 区域.regionLevel === 'region' && 区域.regionName === 新建用户表单.region,
+        );
+        const 所属大区 = 新建用户大区列表.value.find((当前大区) => 当前大区.id === 选中区域?.parentRegionId);
+        if (所属大区 && 所属大区.label !== 大区) 新建用户表单.region = '';
+      },
+    );
 
     watch(当前栏目, (栏目) => {
       if (栏目 === 'external-identities' && 已启用.value) void 加载外部身份映射();
@@ -22872,6 +22968,9 @@ const OrganizationWorkspace = {
       打开新建用户弹窗,
       提交新建用户,
       新建用户表单,
+      新建用户大区列表,
+      新建用户区域分组,
+      新建用户全部区域,
       新建用户管理员角色Ids,
       角色管理列表,
       权限字典,
@@ -22989,6 +23088,530 @@ const OrganizationWorkspace = {
 };
 
 
+const WebhookIntegration = {
+  template: `
+  <section>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:18px;flex-wrap:wrap">
+      <div>
+        <h2 style="font-size:20px;font-weight:700;color:#1a1a1a;margin:0">业务事件外发</h2>
+        <p style="font-size:13px;color:#888;margin-top:6px;line-height:1.7">向渠道项目交付平台推送客户、报备、商机和订单的最新业务档案。仅超级管理员可配置与查看。</p>
+      </div>
+      <button class="btn btn-default" :disabled="加载中 || 刷新中" @click="加载全部">
+        {{ 刷新中 ? '刷新中…' : '刷新数据' }}
+      </button>
+    </div>
+
+    <div v-if="页面错误" class="card" style="border-left:4px solid #ff4d4f;padding:14px 18px;margin-bottom:16px;color:#b42318">{{ 页面错误 }}</div>
+    <div v-if="页面提示" class="card" style="border-left:4px solid #52c41a;padding:14px 18px;margin-bottom:16px;color:#237804">{{ 页面提示 }}</div>
+
+    <div class="card" style="padding:16px 20px;margin-bottom:16px;background:#fffbe6;border:1px solid #ffe58f">
+      <div style="font-weight:700;color:#874d00;margin-bottom:8px">启用前必读</div>
+      <div style="font-size:13px;color:#7c5a00;line-height:1.9">
+        <div>1. 全链路默认关闭，历史事件不补发；只会为启用之后发生的业务事件建立投递。</div>
+        <div>2. 事件勾选表示允许推送哪些类型，保存后不补发此前数据，也不支持临时选择单条业务对象。</div>
+        <div>3. 目标密钥只写不回显；编辑目标时密钥留空表示保持原密钥。</div>
+        <div>4. HTTP 目标在内网仍为明文传输，请确保网络可信；HMAC 签名和日志脱敏不会关闭。</div>
+      </div>
+    </div>
+
+    <p v-if="加载中" style="padding:28px;text-align:center;color:#6e6e73">正在加载业务事件外发配置…</p>
+    <template v-else-if="概览">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:16px">
+        <div class="card" style="padding:16px 18px">
+          <div style="font-size:12px;color:#888">全局外发</div>
+          <div style="font-size:22px;font-weight:700;margin-top:6px" :style="{color:概览.global.enabled ? '#237804' : '#8c8c8c'}">{{ 概览.global.enabled ? '已启用' : '已关闭' }}</div>
+        </div>
+        <div class="card" style="padding:16px 18px">
+          <div style="font-size:12px;color:#888">启用目标</div>
+          <div style="font-size:22px;font-weight:700;margin-top:6px">{{ 概览.stats.enabledTargetCount }}</div>
+        </div>
+        <div class="card" style="padding:16px 18px">
+          <div style="font-size:12px;color:#888">待完成投递</div>
+          <div style="font-size:22px;font-weight:700;margin-top:6px">{{ 概览.stats.pendingDeliveryCount }}</div>
+        </div>
+        <div class="card" style="padding:16px 18px">
+          <div style="font-size:12px;color:#888">最终失败 / 契约错误</div>
+          <div style="font-size:22px;font-weight:700;margin-top:6px">{{ 概览.stats.failedDeliveryCount }} / {{ 概览.stats.contractErrorCount }}</div>
+        </div>
+      </div>
+
+      <div v-if="就绪提示.length" class="card" style="padding:14px 18px;margin-bottom:16px;border-left:4px solid #faad14;background:#fffaf0">
+        <div v-for="提示 in 就绪提示" :key="提示" style="font-size:13px;color:#ad6800;line-height:1.9">{{ 提示 }}</div>
+      </div>
+
+      <div class="card" style="padding:18px 20px;margin-bottom:16px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap">
+          <div>
+            <div style="font-weight:700;color:#1f2937">全局业务外发开关</div>
+            <div style="font-size:13px;color:#888;margin-top:5px">{{ 概览.global.enabled ? '当前允许已勾选事件向启用目标投递。' : '当前不会产生新的对外业务投递。' }}</div>
+            <div v-if="概览.global.effectiveAt" style="font-size:12px;color:#999;margin-top:5px">最近启用时间：{{ $formatBusinessDateTime(概览.global.effectiveAt) }}</div>
+          </div>
+          <button class="btn" :class="概览.global.enabled ? 'btn-danger' : 'btn-primary'" :disabled="操作中" @click="切换全局开关(!概览.global.enabled)">
+            {{ 操作中 ? '处理中…' : (概览.global.enabled ? '关闭全局外发' : '启用全局外发') }}
+          </button>
+        </div>
+      </div>
+
+      <div class="card" style="padding:18px 20px;margin-bottom:16px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:14px">
+          <div>
+            <div style="font-weight:700;color:#1f2937">推送内容勾选</div>
+            <div style="font-size:13px;color:#888;margin-top:5px">仅按事件类型勾选；变更内容始终使用业务对象最新值，不发送字段旧值。</div>
+          </div>
+          <button class="btn btn-primary" :disabled="操作中" @click="保存事件勾选">保存勾选</button>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px">
+          <label v-for="事件 in 事件草稿" :key="事件.eventCode" style="display:flex;gap:10px;align-items:flex-start;padding:12px 14px;border:1px solid #edf0f5;border-radius:8px;cursor:pointer;background:#fff">
+            <input type="checkbox" v-model="事件.enabled" style="margin-top:3px;width:16px;height:16px" />
+            <span style="min-width:0">
+              <span style="display:block;font-size:14px;font-weight:600;color:#1f2937">{{ 事件.eventName }}</span>
+              <span style="display:block;font-size:12px;color:#6b7280;line-height:1.6;margin-top:3px">{{ 事件.description }}</span>
+              <span style="display:block;font-size:11px;color:#9ca3af;margin-top:4px">{{ 事件.eventCode }} · v{{ 事件.eventVersion }}</span>
+            </span>
+          </label>
+        </div>
+      </div>
+
+      <div class="card" style="padding:18px 20px;margin-bottom:16px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:14px">
+          <div>
+            <div style="font-weight:700;color:#1f2937">投递目标</div>
+            <div style="font-size:13px;color:#888;margin-top:5px">所有启用目标按广播方式接收同一事件；每个目标独立密钥、重试与暂停。</div>
+          </div>
+          <button class="btn btn-primary" @click="打开新增目标">新增目标</button>
+        </div>
+        <div v-if="!概览.targets.length" style="padding:30px;text-align:center;color:#8c8c8c;border:1px dashed #d9d9d9;border-radius:8px">尚未配置投递目标。新增后目标默认停用，可先试发再启用。</div>
+        <div v-for="目标 in 概览.targets" :key="目标.targetId" style="border:1px solid #edf0f5;border-radius:10px;padding:16px 18px;margin-top:12px">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap">
+            <div style="min-width:0;flex:1">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <strong style="font-size:15px;color:#1f2937">{{ 目标.targetName }}</strong>
+                <span :style="目标状态样式(目标.statusCode)">{{ 目标状态中文(目标.statusCode) }}</span>
+                <span v-if="目标.protocol === 'http'" style="font-size:12px;color:#ad6800;background:#fffbe6;border:1px solid #ffe58f;border-radius:10px;padding:2px 8px">HTTP 明文风险</span>
+              </div>
+              <div style="font-family:monospace;font-size:12px;color:#4b5563;margin-top:8px;word-break:break-all">{{ 目标.endpoint }}</div>
+              <div style="display:flex;gap:18px;flex-wrap:wrap;margin-top:8px;font-size:12px;color:#6b7280">
+                <span>连续最终失败：{{ 目标.failedDeliveryCount }} 次</span>
+                <span>密钥版本：v{{ 目标.secretVersion }}（不回显）</span>
+                <span>最近成功：{{ $formatBusinessDateTime(目标.lastSuccessAt) }}</span>
+                <span>最近失败：{{ $formatBusinessDateTime(目标.lastFailureAt) }}</span>
+                <span v-if="目标.lastHttpStatus">最近 HTTP：{{ 目标.lastHttpStatus }}</span>
+              </div>
+              <div v-if="目标.statusReason" style="font-size:12px;color:#8c6d1f;background:#fffbe6;border-radius:6px;padding:7px 10px;margin-top:8px">{{ 目标.statusReason }}</div>
+              <div v-if="目标.lastErrorSummary" style="font-size:12px;color:#b42318;margin-top:6px;word-break:break-word">最近错误：{{ 目标.lastErrorSummary }}</div>
+              <div v-if="试发结果[目标.targetId]" style="font-size:12px;color:#0958d9;background:#f0f7ff;border-radius:6px;padding:7px 10px;margin-top:8px">
+                试发 {{ 试发状态中文(试发结果[目标.targetId].statusCode) }}
+                <span v-if="试发结果[目标.targetId].httpStatus"> · HTTP {{ 试发结果[目标.targetId].httpStatus }}</span>
+                <span v-if="试发结果[目标.targetId].resultSummary"> · {{ 试发结果[目标.targetId].resultSummary }}</span>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+              <button class="btn btn-default btn-sm" @click="打开编辑目标(目标)">编辑</button>
+              <button class="btn btn-default btn-sm" :disabled="Boolean(试发结果[目标.targetId]?.轮询中)" @click="发起试发(目标)">试发</button>
+              <button v-if="目标.statusCode === 'disabled'" class="btn btn-primary btn-sm" @click="切换目标状态(目标, 'enable')">启用</button>
+              <button v-if="目标.statusCode === 'enabled'" class="btn btn-default btn-sm" @click="切换目标状态(目标, 'pause')">暂停</button>
+              <button v-if="目标.statusCode === 'paused'" class="btn btn-primary btn-sm" @click="切换目标状态(目标, 'resume')">恢复</button>
+              <button v-if="目标.statusCode !== 'disabled'" class="btn btn-danger btn-sm" @click="切换目标状态(目标, 'disable')">停用</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="padding:18px 20px 20px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:14px">
+          <div>
+            <div style="font-weight:700;color:#1f2937">投递记录</div>
+            <div style="font-size:13px;color:#888;margin-top:5px">仅展示状态与脱敏摘要；不在页面回显完整业务载荷、联系电话或签名。</div>
+          </div>
+          <button class="btn btn-default" :disabled="投递加载中" @click="加载投递(1)">查询</button>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:14px">
+          <input class="form-control" v-model.trim="投递筛选.eventId" placeholder="事件编号" />
+          <select class="form-control" v-model="投递筛选.targetId">
+            <option value="">全部目标</option>
+            <option v-for="目标 in 概览.targets" :key="目标.targetId" :value="目标.targetId">{{ 目标.targetName }}</option>
+          </select>
+          <select class="form-control" v-model="投递筛选.eventCode">
+            <option value="">全部事件</option>
+            <option v-for="事件 in 概览.events" :key="事件.eventCode" :value="事件.eventCode">{{ 事件.eventName }}</option>
+          </select>
+          <select class="form-control" v-model="投递筛选.statusCode">
+            <option value="">全部状态</option>
+            <option value="pending">待投递</option>
+            <option value="retry_wait">等待重试</option>
+            <option value="processing">投递中</option>
+            <option value="succeeded">成功</option>
+            <option value="failed">最终失败</option>
+            <option value="paused">已暂停</option>
+          </select>
+          <input class="form-control" type="datetime-local" v-model="投递筛选.from" title="起始时间" />
+          <input class="form-control" type="datetime-local" v-model="投递筛选.to" title="结束时间" />
+        </div>
+        <div v-if="投递错误" style="padding:12px;color:#b42318;background:#fff2f0;border-radius:6px;margin-bottom:10px">{{ 投递错误 }}</div>
+        <div style="overflow-x:auto">
+          <table style="width:100%;border-collapse:collapse;font-size:13px;min-width:900px">
+            <thead>
+              <tr style="background:#fafafa;color:#6b7280;text-align:left">
+                <th style="padding:10px">事件</th>
+                <th style="padding:10px">目标</th>
+                <th style="padding:10px">状态</th>
+                <th style="padding:10px">尝试</th>
+                <th style="padding:10px">创建时间</th>
+                <th style="padding:10px">最近错误</th>
+                <th style="padding:10px"></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="记录 in 投递结果.items" :key="记录.deliveryId" style="border-top:1px solid #f0f0f0">
+                <td style="padding:10px"><div>{{ 事件名称(记录.eventCode) }}</div><div style="font-size:11px;color:#9ca3af;font-family:monospace">{{ 记录.eventId }}</div></td>
+                <td style="padding:10px">{{ 记录.targetName }}</td>
+                <td style="padding:10px"><span :style="投递状态样式(记录.statusCode)">{{ 投递状态中文(记录.statusCode) }}</span></td>
+                <td style="padding:10px">{{ 记录.attemptCount }}</td>
+                <td style="padding:10px">{{ $formatBusinessDateTime(记录.createdAt) }}</td>
+                <td style="padding:10px;color:#b42318;max-width:260px;word-break:break-word">{{ 记录.lastErrorSummary || '—' }}</td>
+                <td style="padding:10px;text-align:right"><button class="btn btn-text btn-sm" @click="打开投递详情(记录)">详情</button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-if="!投递加载中 && !投递结果.items.length" style="padding:28px;text-align:center;color:#8c8c8c">暂无符合条件的投递记录</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;font-size:13px;color:#6b7280">
+          <span>共 {{ 投递结果.total }} 条，第 {{ 投递结果.page }} / {{ 投递总页数 }} 页</span>
+          <span style="display:flex;gap:8px">
+            <button class="btn btn-default btn-sm" :disabled="投递加载中 || 投递结果.page <= 1" @click="加载投递(投递结果.page - 1)">上一页</button>
+            <button class="btn btn-default btn-sm" :disabled="投递加载中 || 投递结果.page >= 投递总页数" @click="加载投递(投递结果.page + 1)">下一页</button>
+          </span>
+        </div>
+      </div>
+    </template>
+
+    <div v-if="目标弹窗.open" class="modal-overlay" @click.self="关闭目标弹窗">
+      <div class="modal" style="max-width:620px">
+        <div class="modal-header">
+          <div class="modal-title">{{ 目标弹窗.editing ? '编辑投递目标' : '新增投递目标' }}</div>
+          <span class="modal-close" @click="关闭目标弹窗">✕</span>
+        </div>
+        <div class="modal-body">
+          <div v-if="目标弹窗.error" style="color:#b42318;background:#fff2f0;border-radius:6px;padding:9px 12px;margin-bottom:12px">{{ 目标弹窗.error }}</div>
+          <div class="form-item"><label class="form-label">目标名称</label><input class="form-control" v-model.trim="目标弹窗.targetName" maxlength="100" placeholder="例如：渠道项目交付平台" /></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="form-item"><label class="form-label">协议</label><select class="form-control" v-model="目标弹窗.protocol"><option value="https">HTTPS</option><option value="http">HTTP（明文风险）</option></select></div>
+            <div class="form-item"><label class="form-label">IPv4 地址</label><input class="form-control" v-model.trim="目标弹窗.ip" placeholder="例如：10.9.86.67" /></div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="form-item"><label class="form-label">端口</label><input class="form-control" type="number" min="1" max="65535" v-model.number="目标弹窗.port" /></div>
+            <div class="form-item"><label class="form-label">固定路径</label><input class="form-control" v-model.trim="目标弹窗.path" placeholder="/webhook/crm" /></div>
+          </div>
+          <div class="form-item">
+            <label class="form-label">{{ 目标弹窗.editing ? '目标密钥（留空保持原密钥）' : '目标密钥' }}</label>
+            <input class="form-control" type="password" autocomplete="new-password" v-model="目标弹窗.secret" maxlength="512" :placeholder="目标弹窗.editing ? '不填写则不轮换密钥' : '请输入 8 至 512 个字符的独立密钥'" />
+            <div style="font-size:12px;color:#888;margin-top:5px">密钥只写不回显，保存后无法在页面查看。</div>
+          </div>
+          <div style="font-size:12px;color:#888;line-height:1.8">仅允许配置范围内的 IPv4、端口和固定路径；不接受域名、查询参数、片段、重定向或忽略证书校验。</div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-default" @click="关闭目标弹窗">取消</button>
+          <button class="btn btn-primary" :disabled="目标弹窗.submitting" @click="保存目标">{{ 目标弹窗.submitting ? '保存中…' : '确认保存' }}</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="投递详情.open" class="modal-overlay" @click.self="关闭投递详情">
+      <div class="modal" style="max-width:760px">
+        <div class="modal-header">
+          <div class="modal-title">投递详情</div>
+          <span class="modal-close" @click="关闭投递详情">✕</span>
+        </div>
+        <div class="modal-body">
+          <p v-if="投递详情.loading" style="color:#6e6e73">正在加载投递详情…</p>
+          <p v-else-if="投递详情.error" style="color:#b42318">{{ 投递详情.error }}</p>
+          <template v-else-if="投递详情.data">
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;font-size:13px;color:#4b5563">
+              <div>事件：{{ 事件名称(投递详情.data.eventCode) }}</div>
+              <div>目标：{{ 投递详情.data.targetName }}</div>
+              <div>状态：{{ 投递状态中文(投递详情.data.statusCode) }}</div>
+              <div>尝试次数：{{ 投递详情.data.attemptCount }}</div>
+              <div style="word-break:break-all">事件编号：{{ 投递详情.data.eventId }}</div>
+              <div>创建时间：{{ $formatBusinessDateTime(投递详情.data.createdAt) }}</div>
+            </div>
+            <div style="margin-top:16px;font-weight:700;color:#1f2937">尝试记录</div>
+            <div v-if="!投递详情.data.attempts.length" style="padding:20px;color:#8c8c8c;text-align:center">尚无尝试记录</div>
+            <div v-for="尝试 in 投递详情.data.attempts" :key="尝试.requestId" style="border-top:1px solid #f0f0f0;padding:12px 0;font-size:13px">
+              <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap">
+                <strong>第 {{ 尝试.attemptNumber }} 次 · {{ 投递状态中文(尝试.statusCode) }}</strong>
+                <span style="color:#6b7280">HTTP {{ 尝试.httpStatus || '—' }} · {{ 尝试.durationMs }} 毫秒</span>
+              </div>
+              <div style="color:#6b7280;margin-top:5px;word-break:break-all">请求编号：{{ 尝试.requestId }}</div>
+              <div v-if="尝试.errorSummary" style="color:#b42318;margin-top:5px">错误：{{ 尝试.errorSummary }}</div>
+              <div v-if="尝试.responseSummary" style="color:#6b7280;margin-top:5px">响应摘要：{{ 尝试.responseSummary }}</div>
+              <div style="color:#9ca3af;margin-top:5px">{{ $formatBusinessDateTime(尝试.startedAt) }} 至 {{ $formatBusinessDateTime(尝试.finishedAt) }}</div>
+            </div>
+          </template>
+        </div>
+        <div class="modal-footer"><button class="btn btn-default" @click="关闭投递详情">关闭</button></div>
+      </div>
+    </div>
+  </section>`,
+  setup() {
+    const 概览 = ref(null);
+    const 加载中 = ref(true);
+    const 刷新中 = ref(false);
+    const 操作中 = ref(false);
+    const 页面错误 = ref('');
+    const 页面提示 = ref('');
+    const 事件草稿 = ref([]);
+    const 试发结果 = reactive({});
+    const 投递筛选 = reactive({ eventId: '', targetId: '', eventCode: '', statusCode: '', from: '', to: '' });
+    const 投递结果 = ref({ items: [], total: 0, page: 1, pageSize: 20 });
+    const 投递加载中 = ref(false);
+    const 投递错误 = ref('');
+    const 投递详情 = reactive({ open: false, loading: false, error: '', data: null });
+    const 目标弹窗 = reactive({ open: false, editing: false, targetId: '', targetName: '', protocol: 'https', ip: '', port: 443, path: '/', secret: '', rowVersion: 0, submitting: false, error: '' });
+
+    const 投递总页数 = computed(() => Math.max(1, Math.ceil(Number(投递结果.value.total || 0) / Number(投递结果.value.pageSize || 20))));
+    const 就绪提示 = computed(() => {
+      const 提示 = [];
+      if (!概览.value?.readiness?.workerEnabled) 提示.push('部署级 Webhook 任务进程当前未启用；试发会排队，但在任务进程启动前不会执行。');
+      if (!概览.value?.readiness?.encryptionKeyConfigured) 提示.push('目标密钥加密密钥尚未配置，新增、编辑和试发操作不可用。');
+      if (概览.value?.readiness?.httpPlaintextRisk) 提示.push('存在 HTTP 投递目标：请求体在内网为明文传输，请确认接收方网络边界。');
+      提示.push('历史补发未启用：启用全局开关、事件类型或目标后，仅处理启用时间之后发生的事件。');
+      return 提示;
+    });
+
+    function 应用概览(数据) {
+      概览.value = 数据;
+      事件草稿.value = (数据?.events || []).map(事件 => ({ ...事件 }));
+    }
+
+    async function 加载概览() {
+      const 数据 = await webhookAdminRequest('GET', '/overview');
+      应用概览(数据);
+    }
+
+    async function 加载全部() {
+      刷新中.value = true;
+      页面错误.value = '';
+      try {
+        await Promise.all([加载概览(), 加载投递(投递结果.value.page || 1)]);
+      } catch (err) {
+        页面错误.value = err.message || '加载业务事件外发配置失败。';
+      } finally {
+        刷新中.value = false;
+        加载中.value = false;
+      }
+    }
+
+    async function 执行操作(操作, 成功提示) {
+      操作中.value = true;
+      页面错误.value = '';
+      页面提示.value = '';
+      try {
+        await 操作();
+        await 加载概览();
+        页面提示.value = 成功提示;
+      } catch (err) {
+        页面错误.value = err.message || '操作失败。';
+      } finally {
+        操作中.value = false;
+      }
+    }
+
+    function 切换全局开关(启用) {
+      const 动作 = 启用 ? '启用' : '关闭';
+      if (!window.confirm(`确认${动作}全局业务外发？${启用 ? '启用后只处理此后发生的事件，不补发历史数据。' : '关闭后不会发起新的业务投递。'}`)) return;
+      void 执行操作(
+        () => webhookAdminRequest('PUT', '/state', { enabled: 启用, confirm: true }),
+        `全局业务外发已${动作}。`
+      );
+    }
+
+    function 保存事件勾选() {
+      if (!window.confirm('确认保存事件类型勾选？该设置只影响此后发生的事件，不会补发历史数据。')) return;
+      const 事件 = 事件草稿.value.map(项 => ({ eventCode: 项.eventCode, enabled: 项.enabled === true }));
+      void 执行操作(
+        () => webhookAdminRequest('PUT', '/events', { events: 事件, confirm: true }),
+        '事件类型勾选已保存。'
+      );
+    }
+
+    function 打开新增目标() {
+      Object.assign(目标弹窗, { open: true, editing: false, targetId: '', targetName: '', protocol: 'https', ip: '', port: 443, path: '/', secret: '', rowVersion: 0, submitting: false, error: '' });
+    }
+
+    function 打开编辑目标(目标) {
+      Object.assign(目标弹窗, {
+        open: true,
+        editing: true,
+        targetId: 目标.targetId,
+        targetName: 目标.targetName,
+        protocol: 目标.protocol,
+        ip: 目标.ip,
+        port: 目标.port,
+        path: 目标.path,
+        secret: '',
+        rowVersion: 目标.rowVersion,
+        submitting: false,
+        error: ''
+      });
+    }
+
+    function 关闭目标弹窗() {
+      if (目标弹窗.submitting) return;
+      目标弹窗.open = false;
+    }
+
+    async function 保存目标() {
+      目标弹窗.error = '';
+      const 端口 = Number(目标弹窗.port);
+      if (!目标弹窗.targetName.trim()) { 目标弹窗.error = '请填写目标名称。'; return; }
+      if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(目标弹窗.ip.trim())) { 目标弹窗.error = '目标地址必须是 IPv4 字面量。'; return; }
+      if (!Number.isInteger(端口) || 端口 < 1 || 端口 > 65535) { 目标弹窗.error = '端口必须是 1 至 65535 的整数。'; return; }
+      if (!目标弹窗.path.startsWith('/')) { 目标弹窗.error = '目标路径必须以 / 开头。'; return; }
+      if (!目标弹窗.editing && !目标弹窗.secret.trim()) { 目标弹窗.error = '新增目标必须填写独立密钥。'; return; }
+      if (!window.confirm(目标弹窗.editing ? '确认保存目标配置？如填写新密钥，将立即轮换并影响后续投递。' : '确认新增目标？新增后默认停用，建议先完成试发再启用。')) return;
+      const 请求体 = {
+        targetName: 目标弹窗.targetName.trim(),
+        protocol: 目标弹窗.protocol,
+        ip: 目标弹窗.ip.trim(),
+        port: 端口,
+        path: 目标弹窗.path.trim(),
+        confirm: true
+      };
+      if (目标弹窗.editing) {
+        请求体.rowVersion = 目标弹窗.rowVersion;
+        if (目标弹窗.secret.trim()) 请求体.secret = 目标弹窗.secret;
+      } else {
+        请求体.secret = 目标弹窗.secret;
+      }
+      目标弹窗.submitting = true;
+      try {
+        const 路径 = 目标弹窗.editing ? `/targets/${目标弹窗.targetId}` : '/targets';
+        await webhookAdminRequest(目标弹窗.editing ? 'PUT' : 'POST', 路径, 请求体);
+        目标弹窗.open = false;
+        await 加载概览();
+        页面提示.value = 目标弹窗.editing ? '目标配置已保存。' : '目标已新增，默认停用，请先试发。';
+        页面错误.value = '';
+      } catch (err) {
+        目标弹窗.error = err.message || '保存目标失败。';
+      } finally {
+        目标弹窗.submitting = false;
+      }
+    }
+
+    async function 切换目标状态(目标, action) {
+      const 文案 = { enable: '启用', disable: '停用', pause: '暂停', resume: '恢复' }[action] || '变更';
+      const 原因 = action === 'pause' ? '超级管理员手动暂停' : action === 'resume' ? '超级管理员手动恢复' : '';
+      if (!window.confirm(`确认${文案}目标「${目标.targetName}」？${action === 'resume' ? '恢复后仅继续此前已建立的未完成投递，不补发暂停期间事件。' : ''}`)) return;
+      await 执行操作(
+        () => webhookAdminRequest('PUT', `/targets/${目标.targetId}/status`, { action, reason: 原因, rowVersion: 目标.rowVersion, confirm: true }),
+        `目标已${文案}。`
+      );
+    }
+
+    async function 发起试发(目标) {
+      if (!window.confirm(`确认向「${目标.targetName}」发送合成测试事件？测试不包含真实业务数据。`)) return;
+      试发结果[目标.targetId] = { statusCode: 'queued', resultSummary: '试发已排队，等待任务进程执行。', httpStatus: null, 轮询中: true };
+      try {
+        const 创建 = await webhookAdminRequest('POST', `/targets/${目标.targetId}/test`, { confirm: true });
+        for (let 次数 = 0; 次数 < 20; 次数 += 1) {
+          await new Promise(resolve => setTimeout(resolve, 1500));
+          const 结果 = await webhookAdminRequest('GET', `/targets/${目标.targetId}/tests/${创建.testId}`);
+          试发结果[目标.targetId] = { ...结果, 轮询中: !['succeeded', 'failed'].includes(结果.statusCode) };
+          if (['succeeded', 'failed'].includes(结果.statusCode)) break;
+        }
+      } catch (err) {
+        试发结果[目标.targetId] = { statusCode: 'failed', resultSummary: err.message || '试发失败。', httpStatus: null, 轮询中: false };
+      }
+    }
+
+    function 时间查询值(文本) {
+      if (!文本) return '';
+      const 时间 = new Date(文本);
+      return Number.isNaN(时间.getTime()) ? 文本 : 时间.toISOString();
+    }
+
+    async function 加载投递(page = 1) {
+      投递加载中.value = true;
+      投递错误.value = '';
+      try {
+        const 参数 = new URLSearchParams();
+        参数.set('page', String(Math.max(1, page)));
+        参数.set('pageSize', '20');
+        for (const 键 of ['eventId', 'targetId', 'eventCode', 'statusCode']) {
+          if (投递筛选[键]) 参数.set(键, 投递筛选[键]);
+        }
+        if (投递筛选.from) 参数.set('from', 时间查询值(投递筛选.from));
+        if (投递筛选.to) 参数.set('to', 时间查询值(投递筛选.to));
+        投递结果.value = await webhookAdminRequest('GET', `/deliveries?${参数.toString()}`);
+      } catch (err) {
+        投递错误.value = err.message || '加载投递记录失败。';
+      } finally {
+        投递加载中.value = false;
+      }
+    }
+
+    async function 打开投递详情(记录) {
+      投递详情.open = true;
+      投递详情.loading = true;
+      投递详情.error = '';
+      投递详情.data = null;
+      try {
+        投递详情.data = await webhookAdminRequest('GET', `/deliveries/${记录.deliveryId}`);
+      } catch (err) {
+        投递详情.error = err.message || '加载投递详情失败。';
+      } finally {
+        投递详情.loading = false;
+      }
+    }
+
+    function 关闭投递详情() {
+      投递详情.open = false;
+    }
+
+    function 事件名称(eventCode) {
+      return (概览.value?.events || []).find(事件 => 事件.eventCode === eventCode)?.eventName || eventCode;
+    }
+
+    function 目标状态中文(状态) {
+      return { enabled: '已启用', paused: '已暂停', disabled: '已停用' }[状态] || 状态;
+    }
+
+    function 目标状态样式(状态) {
+      const 基础 = 'display:inline-block;font-size:12px;border-radius:10px;padding:2px 8px;border:1px solid ';
+      if (状态 === 'enabled') return 基础 + '#b7eb8f;color:#237804;background:#f6ffed';
+      if (状态 === 'paused') return 基础 + '#ffe58f;color:#874d00;background:#fffbe6';
+      return 基础 + '#d9d9d9;color:#595959;background:#fafafa';
+    }
+
+    function 投递状态中文(状态) {
+      return { pending: '待投递', retry_wait: '等待重试', processing: '投递中', succeeded: '成功', failed: '最终失败', paused: '已暂停', queued: '已排队' }[状态] || 状态;
+    }
+
+    function 投递状态样式(状态) {
+      const 基础 = 'display:inline-block;font-size:12px;border-radius:10px;padding:2px 8px;border:1px solid ';
+      if (状态 === 'succeeded') return 基础 + '#b7eb8f;color:#237804;background:#f6ffed';
+      if (状态 === 'failed') return 基础 + '#ffccc7;color:#b42318;background:#fff2f0';
+      if (状态 === 'retry_wait' || 状态 === 'paused') return 基础 + '#ffe58f;color:#874d00;background:#fffbe6';
+      return 基础 + '#d6e4ff;color:#0958d9;background:#f0f7ff';
+    }
+
+    function 试发状态中文(状态) {
+      return { queued: '已排队', processing: '执行中', succeeded: '成功', failed: '失败' }[状态] || 状态;
+    }
+
+    onMounted(加载全部);
+
+    return {
+      概览, 加载中, 刷新中, 操作中, 页面错误, 页面提示, 事件草稿, 试发结果,
+      投递筛选, 投递结果, 投递加载中, 投递错误, 投递总页数, 投递详情,
+      目标弹窗, 就绪提示, 加载全部, 切换全局开关, 保存事件勾选,
+      打开新增目标, 打开编辑目标, 关闭目标弹窗, 保存目标, 切换目标状态, 发起试发,
+      加载投递, 打开投递详情, 关闭投递详情,
+      事件名称, 目标状态中文, 目标状态样式, 投递状态中文, 投递状态样式, 试发状态中文
+    };
+  }
+};
+
 const router = createRouter({
   history: createWebHashHistory(),
   routes: [
@@ -23021,6 +23644,7 @@ const router = createRouter({
         { path: 'openapi-integration', component: OpenApiIntegration },
         { path: 'message-platform', component: MessagePlatform },
         { path: 'message-rules', component: MessageRules },
+        { path: 'webhook-integration', component: WebhookIntegration },
         { path: 'organization', redirect: '/organization/units' },
         { path: 'organization/units', component: OrganizationWorkspace },
         { path: 'organization/staff', component: OrganizationWorkspace },
@@ -23273,6 +23897,7 @@ router.beforeEach((to, from) => {
   if (to.path === '/openapi-integration' && store.user?.role !== 'superadmin') return '/dashboard';
   if (to.path === '/message-platform' && store.user?.role !== 'superadmin') return '/dashboard';
   if (to.path === '/message-rules' && store.user?.role !== 'superadmin') return '/dashboard';
+  if (to.path === '/webhook-integration' && store.user?.role !== 'superadmin') return '/dashboard';
   if (to.path.startsWith('/organization') && store.user?.role !== 'superadmin') return '/dashboard';
 });
 

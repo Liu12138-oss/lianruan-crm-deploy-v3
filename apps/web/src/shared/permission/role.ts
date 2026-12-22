@@ -22,6 +22,13 @@ export function 是内部管理员(用户: 登录用户 | null | undefined): boo
   return ["superadmin", "region_manager"].includes(判断平台角色(用户));
 }
 
+/** 客户、商机、订单删除只开放给超级管理员和区域管理员，普通 admin 角色不在其列。 */
+export function 可删除业务数据(用户: 登录用户 | null | undefined): boolean {
+  if (是超级管理员(用户)) return true;
+  const 角色文本 = `${用户?.roleName || ""} ${(用户?.roles || []).join(" ")}`.toLowerCase();
+  return /区域管理员|区管|region_manager/.test(角色文本);
+}
+
 export function 可访问管理配置(用户: 登录用户 | null | undefined): boolean {
   return 是超级管理员(用户);
 }

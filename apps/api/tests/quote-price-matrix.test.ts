@@ -147,6 +147,7 @@ describe("报价价格矩阵演练", () => {
   let 区域二级渠道编号 = "";
   let 无等级渠道编号 = "";
   let 客户编号 = "";
+  let 区管编号 = "";
   let 区域功能编号: string[] = [];
   let 全国功能编号: string[] = [];
   const 商机编号 = new Map<string, string>();
@@ -172,6 +173,19 @@ describe("报价价格矩阵演练", () => {
       [`${测试批次}-REGION`, `${测试批次}-区域`],
     );
     区域名称 = `${测试批次}-区域`;
+
+    区管编号 = await 插入单项<string>(
+      pool,
+      `INSERT INTO iam.users(username,display_name,status_code,region_id,extra_json)
+       VALUES($1::citext,$2,'active',$3::uuid,$4::jsonb)
+       RETURNING id::text AS value`,
+      [`${测试批次}-区管`, `${测试批次}-区管`, 区域编号, JSON.stringify({ testTag: 测试批次 })],
+    );
+    await pool.query(
+      `INSERT INTO iam.user_roles(user_id,role_id)
+       SELECT $1::uuid,id FROM iam.roles WHERE role_code='region_manager'`,
+      [区管编号],
+    );
 
     区域一级渠道编号 = await 插入渠道("区域一级渠道", "primary");
     区域二级渠道编号 = await 插入渠道("区域二级渠道", "secondary");
@@ -211,8 +225,8 @@ describe("报价价格矩阵演练", () => {
         const 编号 = await 插入单项<string>(
           pool,
           `INSERT INTO crm.opportunities(
-             opportunity_no,customer_id,partner_id,owner_user_id,region_id,stage_code,status_code,extra_json
-           ) VALUES($1,$2::uuid,$3::uuid,$4::uuid,$5::uuid,'proposal','active',$6::jsonb)
+             opportunity_no,customer_id,partner_id,owner_user_id,region_id,stage_code,status_code,assigned_region_manager_user_id,extra_json
+           ) VALUES($1,$2::uuid,$3::uuid,$4::uuid,$5::uuid,'proposal','active',$7::uuid,$6::jsonb)
            RETURNING id::text AS value`,
           [
             `${测试批次}-${模式}-${等级}`,
@@ -221,6 +235,7 @@ describe("报价价格矩阵演练", () => {
             超级管理员编号,
             区域编号,
             JSON.stringify({ testTag: 测试批次, mode: 模式, level: 等级 }),
+            区管编号,
           ],
         );
         商机编号.set(`${模式}:${等级}`, 编号);
@@ -775,5 +790,12 @@ async function 清理测试数据(): Promise<void> {
     [`${测试批次}%`],
   );
   await pool.query(`DELETE FROM channel.partners WHERE partner_code LIKE $1`, [`${测试批次}%`]);
+  await pool.query(
+    `DELETE FROM iam.user_roles WHERE user_id IN (
+       SELECT id FROM iam.users WHERE username::text LIKE $1
+     )`,
+    [`${测试批次}%`],
+  );
+  await pool.query(`DELETE FROM iam.users WHERE username::text LIKE $1`, [`${测试批次}%`]);
   await pool.query(`DELETE FROM org.regions WHERE region_code=$1`, [`${测试批次}-REGION`]);
 }

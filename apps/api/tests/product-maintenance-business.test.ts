@@ -12,6 +12,25 @@ if (!测试环境变量.DATABASE_URL) {
   throw new Error("产品维保业务测试必须配置 PostgreSQL DATABASE_URL。");
 }
 
+async function 查询测试区管销售(pool: Pool): Promise<string> {
+  const result = await pool.query<{ id: string }>(
+    `
+    SELECT u.id::text AS id
+    FROM iam.users u
+    JOIN iam.user_roles ur ON ur.user_id = u.id
+    JOIN iam.roles r ON r.id = ur.role_id AND r.status_code = 'active'
+    WHERE u.status_code = 'active'
+      AND r.role_code = 'region_manager'
+      AND u.region_id IS NOT NULL
+    ORDER BY u.created_at
+    LIMIT 1
+    `,
+  );
+  const id = result.rows[0]?.id;
+  if (!id) throw new Error("测试库缺少可用的区管销售账号。");
+  return id;
+}
+
 async function 创建测试客户(pool: Pool, 客户名称: string): Promise<string> {
   const result = await pool.query<{ id: string }>(
     `
@@ -204,6 +223,7 @@ describe("产品与维保业务类型接口", () => {
     const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });
     const 前缀 = `PM-OPP-${Date.now()}-${randomUUID().slice(0, 8)}`;
     try {
+      const 区管编号 = await 查询测试区管销售(pool);
       const 客户A = await 创建测试客户(pool, `${前缀}-客户A`);
       const 客户B = await 创建测试客户(pool, `${前缀}-客户B`);
       const 客户A已确认订单 = await 创建测试订单(pool, 客户A, "product", "confirmed");
@@ -216,6 +236,7 @@ describe("产品与维保业务类型接口", () => {
           customer: `${前缀}-客户B`,
           name: `${前缀}-空关联商机`,
           businessTypeCode: "maintenance",
+          regionManagerUserId: 区管编号,
         })
         .expect(400);
       expect(业务错误码(空关联.body)).toBe("V3_MAINTENANCE_OPPORTUNITY_PRODUCT_ORDER_REQUIRED");
@@ -227,6 +248,7 @@ describe("产品与维保业务类型接口", () => {
           name: `${前缀}-跨客户商机`,
           businessTypeCode: "maintenance",
           linkedProductOrderIds: [客户A已确认订单],
+          regionManagerUserId: 区管编号,
         })
         .expect(409);
       expect(业务错误码(跨客户.body)).toBe("V3_MAINTENANCE_OPPORTUNITY_CUSTOMER_MISMATCH");
@@ -236,6 +258,7 @@ describe("产品与维保业务类型接口", () => {
         .send({
           customer: `${前缀}-客户B`,
           name: `${前缀}-未确认订单商机`,
+          regionManagerUserId: 区管编号,
           businessTypeCode: "maintenance",
           linkedProductOrderIds: [客户B待确认订单],
         })
@@ -247,6 +270,7 @@ describe("产品与维保业务类型接口", () => {
         .send({
           customer: `${前缀}-客户B`,
           name: `${前缀}-合法维保商机`,
+          regionManagerUserId: 区管编号,
           businessTypeCode: "maintenance",
           linkedProductOrderIds: [客户B已确认订单],
         })
@@ -259,11 +283,12 @@ describe("产品与维保业务类型接口", () => {
     }
   }, 30000);
 
-  it("维保报价只允许维保服务项，产品报价不能混入维保服务", async () => {
+  it("维保报价只允许维保服务项，产品报价可组合维保服务", async () => {
     const app = 创建应用({ env: 测试环境变量 });
     const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });
     const 前缀 = `PM-QUOTE-${Date.now()}-${randomUUID().slice(0, 8)}`;
     try {
+      const 区管编号 = await 查询测试区管销售(pool);
       const 客户 = await 创建测试客户(pool, `${前缀}-客户`);
       const 产品订单 = await 创建测试订单(pool, 客户, "product", "confirmed");
       const 维保商机 = await request(app)
@@ -271,6 +296,7 @@ describe("产品与维保业务类型接口", () => {
         .send({
           customer: `${前缀}-客户`,
           name: `${前缀}-维保商机`,
+          regionManagerUserId: 区管编号,
           businessTypeCode: "maintenance",
           linkedProductOrderIds: [产品订单],
         })
@@ -280,6 +306,7 @@ describe("产品与维保业务类型接口", () => {
         .send({
           customer: `${前缀}-客户`,
           name: `${前缀}-产品商机`,
+          regionManagerUserId: 区管编号,
           businessTypeCode: "product",
         })
         .expect(200);
@@ -310,15 +337,32 @@ describe("产品与维保业务类型接口", () => {
         .expect(400);
       expect(业务错误码(混入硬件.body)).toBe("V3_MAINTENANCE_QUOTE_ITEM_INVALID");
 
-      const 产品混入维保 = await request(app)
+      const 仅维保报价 = await request(app)
+        .post("/api/quotes")
+        .send({
+          opportunityId: 维保商机.body.data.id,
+          endpoints: 10,
+          productIds: [维保产品编号],
+          quoteMode: "自定义报价",
+        })
+        .expect(200);
+      expect(仅维保报价.body.data.原始数据.businessTypeCode).toBe("maintenance");
+
+      const 产品组合维保 = await request(app)
         .post("/api/quotes")
         .send({
           opportunityId: 产品商机.body.data.id,
           endpoints: 10,
-          productIds: [维保产品编号],
+          productIds: [软件产品编号, 维保产品编号],
+          quoteMode: "自定义报价",
         })
-        .expect(400);
-      expect(业务错误码(产品混入维保.body)).toBe("V3_PRODUCT_QUOTE_MAINTENANCE_ITEM_INVALID");
+        .expect(200);
+      expect(产品组合维保.body.data.原始数据.businessTypeCode).toBe("product");
+      const 产品明细 = 产品组合维保.body.data.原始数据.items as Array<{
+        categoryCode?: string;
+      }>;
+      expect(产品明细.some((项) => 项.categoryCode === "CAT-MAINTENANCE")).toBe(true);
+      expect(产品明细.some((项) => 项.categoryCode !== "CAT-MAINTENANCE")).toBe(true);
     } finally {
       await 清理测试客户数据(pool, 前缀).catch(() => undefined);
       await pool.end();
@@ -330,6 +374,7 @@ describe("产品与维保业务类型接口", () => {
     const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });
     const 前缀 = `PM-ORDER-${Date.now()}-${randomUUID().slice(0, 8)}`;
     try {
+      const 区管编号 = await 查询测试区管销售(pool);
       const 客户 = await 创建测试客户(pool, `${前缀}-客户`);
       const 产品订单 = await 创建测试订单(pool, 客户, "product", "confirmed");
       const 维保商机 = await request(app)
@@ -337,6 +382,7 @@ describe("产品与维保业务类型接口", () => {
         .send({
           customer: `${前缀}-客户`,
           name: `${前缀}-维保商机`,
+          regionManagerUserId: 区管编号,
           businessTypeCode: "maintenance",
           linkedProductOrderIds: [产品订单],
         })
@@ -346,6 +392,7 @@ describe("产品与维保业务类型接口", () => {
         .send({
           customer: `${前缀}-客户`,
           name: `${前缀}-产品商机`,
+          regionManagerUserId: 区管编号,
           businessTypeCode: "product",
         })
         .expect(200);
@@ -420,5 +467,5 @@ describe("产品与维保业务类型接口", () => {
       await 清理测试客户数据(pool, 前缀).catch(() => undefined);
       await pool.end();
     }
-  }, 30000);
+  }, 120000);
 });

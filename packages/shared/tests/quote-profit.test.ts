@@ -300,4 +300,30 @@ describe("微盾报价收益定点计算", () => {
       ),
     ).toThrow("硬件内部销售成本不能为负数");
   });
+
+  it("区管调价订单按产品合同额使用总价输入口径", () => {
+    const 结果 = 计算微盾报价收益(
+      创建完整输入({
+        productContractAmount: "6630",
+        softwareItems: [
+          {
+            id: "订单软件汇总",
+            quantity: 1,
+            discountedUnitPrice: "0",
+            publicUnitPrice: "6630",
+            scopeCode: "weidun",
+          },
+        ],
+        hardwareItems: [],
+        serviceContractAmount: "0",
+        warrantyYears: 3,
+        procurementMaintenanceYears: 0,
+      }),
+    );
+
+    expect(结果.formulaVersion).toBe("weidun-v2-total-input");
+    expect(结果.statusCode).toBe("complete");
+    expect(结果.details.productContractAmount).toBe("6630.000000");
+    expect(结果.details.serviceContractAmount).toBe("0.000000");
+  });
 });

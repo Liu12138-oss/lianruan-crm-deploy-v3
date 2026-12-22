@@ -1,9 +1,17 @@
 <script setup lang="ts">
 import { ElMessage } from "element-plus";
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
-import { 创建商机, 查询阶段9全部, type 阶段9记录 } from "../../api/business-client.js";
+import {
+  创建商机,
+  type 商机归属候选,
+  查询商机归属候选,
+  查询渠道成员,
+  查询阶段9全部,
+  type 渠道成员记录,
+  type 阶段9记录,
+} from "../../api/business-client.js";
 import { 业务类型选项, 记录业务类型 } from "../../shared/business/business-type.js";
 import { 文本 } from "../../shared/format/business-format.js";
 import { use外壳前缀 } from "../../shared/navigation/shell-prefix.js";
@@ -16,6 +24,14 @@ const 提交中 = ref(false);
 const 步骤索引 = ref(0);
 const 已通过报备 = ref<阶段9记录[]>([]);
 const 订单列表 = ref<阶段9记录[]>([]);
+const 归属候选 = ref<商机归属候选>({
+  regionId: "",
+  regionName: "",
+  regionManagers: [],
+  primaryPartners: [],
+  secondaryPartners: [],
+});
+const 跟进员工候选 = ref<渠道成员记录[]>([]);
 const 商机来源选项 = [
   "渠道推荐",
   "市场活动",
@@ -37,6 +53,10 @@ const 表单 = reactive({
   商机来源: "",
   预计签约时间: "",
   首次跟进: "",
+  区管销售: "",
+  一级渠道: "",
+  二级渠道: "",
+  跟进员工: "",
 });
 
 const 步骤 = [
@@ -68,12 +88,72 @@ const 提交校验 = computed(() => [
   { 标签: "预计金额已填写", 通过: Number(表单.预计金额) > 0 },
   { 标签: "商机来源已选择", 通过: Boolean(表单.商机来源) },
   { 标签: "阶段已选择", 通过: Boolean(表单.阶段) },
+  { 标签: "区管销售已选择", 通过: Boolean(表单.区管销售) },
 ]);
 
 const 通过数量 = computed(() => 提交校验.value.filter((项) => 项.通过).length);
 const 当前阶段文案 = computed(
   () => 商机七阶段.find((项) => 项.提交阶段 === 表单.阶段)?.名称 || "客户建联（10%）",
 );
+const 可选二级渠道 = computed(() => {
+  const 一级 = 表单.一级渠道;
+  if (!一级) return [];
+  return 归属候选.value.secondaryPartners.filter(
+    (项) => 项.parentPartnerUuid === 一级 || 项.parentPartnerId === 一级,
+  );
+});
+const 最终渠道编号 = computed(
+  () => 表单.二级渠道 || 表单.一级渠道 || 文本(选中报备.value?.原始数据?.partnerUuid),
+);
+
+async function 加载归属候选() {
+  const 报备 = 选中报备.value;
+  if (!报备) {
+    归属候选.value = {
+      regionId: "",
+      regionName: "",
+      regionManagers: [],
+      primaryPartners: [],
+      secondaryPartners: [],
+    };
+    return;
+  }
+  try {
+    const 结果 = await 查询商机归属候选({
+      registrationId: 报备.id,
+      ...(文本(报备.原始数据?.partnerUuid) ? { partnerId: 文本(报备.原始数据?.partnerUuid) } : {}),
+    });
+    归属候选.value = 结果;
+    if (!结果.primaryPartners.some((项) => 项.partnerUuid === 表单.一级渠道)) {
+      表单.一级渠道 = "";
+      表单.二级渠道 = "";
+    }
+    const 当前区管仍可选 = 结果.regionManagers.some((项) => 项.userId === 表单.区管销售);
+    if (!当前区管仍可选) {
+      表单.区管销售 = 结果.regionManagers.length === 1 ? 结果.regionManagers[0]?.userId || "" : "";
+    }
+  } catch (异常) {
+    ElMessage.error(异常 instanceof Error ? 异常.message : "区管销售候选加载失败。");
+  }
+}
+
+async function 加载跟进员工() {
+  const 渠道编号 = 最终渠道编号.value;
+  if (!渠道编号) {
+    跟进员工候选.value = [];
+    表单.跟进员工 = "";
+    return;
+  }
+  try {
+    const 成员 = await 查询渠道成员(渠道编号);
+    跟进员工候选.value = 成员.filter((项) => 项.status === "active");
+    if (!跟进员工候选.value.some((项) => 项.id === 表单.跟进员工)) {
+      表单.跟进员工 = 跟进员工候选.value.length === 1 ? 跟进员工候选.value[0]?.id || "" : "";
+    }
+  } catch {
+    跟进员工候选.value = [];
+  }
+}
 
 onMounted(async () => {
   try {
@@ -88,10 +168,37 @@ onMounted(async () => {
     if (指定报备 && 已通过报备.value.some((报备) => 报备.id === 指定报备)) {
       表单.报备编号 = 指定报备;
     }
+    await 加载归属候选();
+    await 加载跟进员工();
   } catch {
     已通过报备.value = [];
   }
 });
+
+watch(
+  () => 表单.报备编号,
+  async () => {
+    await 加载归属候选();
+    await 加载跟进员工();
+  },
+);
+
+watch(
+  () => 表单.一级渠道,
+  async () => {
+    if (!可选二级渠道.value.some((项) => 项.partnerUuid === 表单.二级渠道)) {
+      表单.二级渠道 = "";
+    }
+    await 加载跟进员工();
+  },
+);
+
+watch(
+  () => 表单.二级渠道,
+  async () => {
+    await 加载跟进员工();
+  },
+);
 
 async function 提交() {
   if (提交中.value) return;
@@ -101,7 +208,7 @@ async function 提交() {
   }
   提交中.value = true;
   try {
-    await 创建商机({
+    const 已创建 = await 创建商机({
       registrationId: 表单.报备编号,
       businessTypeCode: 表单.业务类型,
       linkedProductOrderIds: 表单.业务类型 === "maintenance" ? 表单.关联产品订单 : [],
@@ -111,9 +218,14 @@ async function 提交() {
       source: 表单.商机来源,
       endpoints: 表单.端点数量.trim(),
       expectedClose: 表单.预计签约时间,
+      assignedRegionManagerUserId: 表单.区管销售,
+      primaryPartnerId: 表单.一级渠道 || "",
+      ...(表单.二级渠道 ? { secondaryPartnerId: 表单.二级渠道 } : {}),
+      ...(表单.跟进员工 ? { ownerUserId: 表单.跟进员工 } : {}),
       ...(表单.首次跟进 ? { notes: 表单.首次跟进 } : {}),
     });
-    ElMessage.success("商机已创建");
+    const 审批状态 = 文本((已创建.原始数据 as Record<string, unknown> | undefined)?.approvalStatus);
+    ElMessage.success(审批状态 === "pending" ? "商机已提交，等待区管审批。" : "商机已创建。");
     路由器.push(`${外壳前缀.value}/opportunity`);
   } catch (异常) {
     ElMessage.error(异常 instanceof Error ? 异常.message : "创建商机失败。");
@@ -168,7 +280,7 @@ async function 提交() {
               <div class="form-grid">
                 <div class="form-field full">
                   <label class="form-label required">客户</label>
-                  <select class="form-control" v-model="表单.报备编号">
+                  <select v-model="表单.报备编号" class="form-control">
                     <option value="">请选择已通过审核的报备客户</option>
                     <option v-for="报备 in 已通过报备" :key="报备.id" :value="报备.id">
                       {{ 文本(报备.客户名称, 报备.标题) }}（{{ 报备.编号 }}）
@@ -210,16 +322,68 @@ async function 提交() {
             <div class="section-body">
               <div class="form-grid">
                 <div class="form-field full">
+                  <label class="form-label required">区管销售</label>
+                  <select v-model="表单.区管销售" class="form-control">
+                    <option value="">请选择商机所属区域的区管销售</option>
+                    <option
+                      v-for="区管 in 归属候选.regionManagers"
+                      :key="区管.userId"
+                      :value="区管.userId"
+                    >
+                      {{ 区管.displayName }}（{{ 区管.username }}）
+                    </option>
+                  </select>
+                  <div class="helper">
+                    仅可选择商机所属区域内状态有效的区管销售；订单提交后将定向到该负责人审批。
+                  </div>
+                </div>
+                <div class="form-field">
+                  <label class="form-label">一级渠道商</label>
+                  <select v-model="表单.一级渠道" class="form-control" @change="表单.二级渠道 = ''">
+                    <option value="">待定</option>
+                    <option
+                      v-for="渠道 in 归属候选.primaryPartners"
+                      :key="渠道.partnerUuid"
+                      :value="渠道.partnerUuid"
+                    >
+                      {{ 渠道.partnerName }}（{{ 渠道.partnerId }}）
+                    </option>
+                  </select>
+                  <div class="helper">暂时无法确定一级渠道商时可选择“待定”，后续由区管补充。</div>
+                </div>
+                <div v-if="表单.一级渠道 && 可选二级渠道.length" class="form-field">
+                  <label class="form-label">二级渠道商</label>
+                  <select v-model="表单.二级渠道" class="form-control">
+                    <option value="">仅归属一级渠道</option>
+                    <option
+                      v-for="渠道 in 可选二级渠道"
+                      :key="渠道.partnerUuid"
+                      :value="渠道.partnerUuid"
+                    >
+                      {{ 渠道.partnerName }}（{{ 渠道.partnerId }}）
+                    </option>
+                  </select>
+                </div>
+                <div v-if="跟进员工候选.length" class="form-field">
+                  <label class="form-label">跟进员工</label>
+                  <select v-model="表单.跟进员工" class="form-control">
+                    <option value="">由系统按当前渠道账号确定</option>
+                    <option v-for="员工 in 跟进员工候选" :key="员工.id" :value="员工.id">
+                      {{ 员工.name }}（{{ 员工.username }}）
+                    </option>
+                  </select>
+                </div>
+                <div class="form-field full">
                   <label class="form-label required">商机名称</label>
                   <input
-                    class="form-control"
                     v-model="表单.商机名称"
+                    class="form-control"
                     placeholder="如：终端安全改造项目"
                   />
                 </div>
                 <div class="form-field">
                   <label class="form-label required">当前阶段</label>
-                  <select class="form-control" v-model="表单.阶段">
+                  <select v-model="表单.阶段" class="form-control">
                     <option v-for="阶段 in 商机七阶段" :key="阶段.键" :value="阶段.提交阶段">
                       {{ 阶段.名称 }}
                     </option>
@@ -227,7 +391,7 @@ async function 提交() {
                 </div>
                 <div class="form-field">
                   <label class="form-label required">业务类型</label>
-                  <select class="form-control" v-model="表单.业务类型">
+                  <select v-model="表单.业务类型" class="form-control">
                     <option v-for="类型 in 业务类型选项" :key="类型.代码" :value="类型.代码">
                       {{ 类型.名称 }} · {{ 类型.说明 }}
                     </option>
@@ -235,7 +399,7 @@ async function 提交() {
                 </div>
                 <div v-if="表单.业务类型 === 'maintenance'" class="form-field full">
                   <label class="form-label required">关联产品订单</label>
-                  <select class="form-control" v-model="表单.关联产品订单" multiple size="5">
+                  <select v-model="表单.关联产品订单" class="form-control" multiple size="5">
                     <option v-for="订单 in 可关联产品订单" :key="订单.id" :value="订单.id">
                       {{ 文本(订单.编号, "未编号") }} · {{ 订单.金额 }} ·
                       {{ 文本(订单.客户名称, "未关联客户") }}
@@ -247,15 +411,15 @@ async function 提交() {
                 </div>
                 <div class="form-field">
                   <label class="form-label">端点数量</label>
-                  <input class="form-control" v-model="表单.端点数量" placeholder="选填" />
+                  <input v-model="表单.端点数量" class="form-control" placeholder="选填" />
                 </div>
                 <div class="form-field">
                   <label class="form-label required">预计金额（元）</label>
-                  <input class="form-control" v-model="表单.预计金额" placeholder="如 428000" />
+                  <input v-model="表单.预计金额" class="form-control" placeholder="如 428000" />
                 </div>
                 <div class="form-field">
                   <label class="form-label required">商机来源</label>
-                  <select class="form-control" v-model="表单.商机来源">
+                  <select v-model="表单.商机来源" class="form-control">
                     <option value="" disabled>请选择商机来源</option>
                     <option v-for="来源 in 商机来源选项" :key="来源" :value="来源">
                       {{ 来源 }}
@@ -275,9 +439,9 @@ async function 提交() {
                 <div class="form-field full">
                   <label class="form-label">首次跟进记录</label>
                   <textarea
+                    v-model="表单.首次跟进"
                     class="form-control"
                     rows="3"
-                    v-model="表单.首次跟进"
                     placeholder="记录沟通情况与下一步计划"
                   ></textarea>
                 </div>

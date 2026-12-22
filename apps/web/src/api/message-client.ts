@@ -120,6 +120,10 @@ export async function 查询统一消息列表(
   };
 }
 
+export async function 查询未读消息数(): Promise<{ unreadCount: number }> {
+  return 请求<{ unreadCount: number }>("/api/messages/notifications/unread-count");
+}
+
 /** 按游标读取统一消息，最多读取指定页数，避免消息中心一次性拉取无限历史。 */
 export async function 查询统一消息全部(
   最大页数 = 5,

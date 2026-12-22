@@ -375,7 +375,7 @@ async function 全部已读() {
   border: 1px solid #d5e2f0;
   border-radius: 8px;
   background: #fff;
-  color: #4f6178;
+  color: #40536b;
   font: inherit;
   font-size: 11px;
   font-weight: 700;
@@ -415,7 +415,7 @@ async function 全部已读() {
   box-shadow: 0 10px 28px rgba(42, 82, 130, 0.07);
 }
 .消息指标 span {
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
 }
 .消息指标 strong {
@@ -484,7 +484,7 @@ async function 全部已读() {
   line-height: 1.5;
 }
 .消息列表 time {
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
   text-align: right;
 }
@@ -497,7 +497,7 @@ async function 全部已读() {
   display: grid;
   min-height: 220px;
   place-items: center;
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
 }
 .消息主体,
@@ -575,7 +575,7 @@ async function 全部已读() {
   background: #f6f9fd;
 }
 .消息详情弹窗 dt {
-  color: #8391a5;
+  color: #5f6f84;
   font-size: 11px;
 }
 .消息详情弹窗 dd {
@@ -598,7 +598,7 @@ async function 全部已读() {
   border: 1px solid #d5e2f0;
   border-radius: 8px;
   background: #fff;
-  color: #4f6178;
+  color: #40536b;
   font: inherit;
   font-size: 11px;
   font-weight: 700;

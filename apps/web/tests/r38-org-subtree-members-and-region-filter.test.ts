@@ -37,9 +37,11 @@ describe("R38 组织部门含子部门成员与渠道商/商机区域检索", ()
     expect(渠道页).toContain('字段(row, "region")');
     expect(渠道页).toContain('字段(row, "regionName")');
     expect(渠道页).toContain("列表 = 列表.filter((row) => 区域文本(row) === 选中区域.value)");
-    expect(渠道页).toContain(':区域列表="区域选项"');
-    expect(渠道页).toContain(':选中区域="选中区域"');
-    expect(渠道页).toContain('@update:选中区域="选中区域 = $event"');
+    expect(渠道页).toContain('键: "渠道区域"');
+    expect(渠道页).toContain('标签: "具体区域"');
+    expect(渠道页).toContain("...区域选项.value.map");
+    expect(渠道页).toContain("渠道区域: 选中区域.value");
+    expect(渠道页).toContain("选中区域.value = 值");
   });
 
   it("商机列表区域检索兼容中文键与英文历史键", async () => {
@@ -49,8 +51,8 @@ describe("R38 组织部门含子部门成员与渠道商/商机区域检索", ()
     expect(商机页).toContain('字段(row, "region")');
     expect(商机页).toContain('字段(row, "regionName")');
     expect(商机页).toContain("列表 = 列表.filter((row) => 区域文本(row) === 选中区域.value)");
-    expect(商机页).toContain(':区域列表="区域选项"');
-    expect(商机页).toContain(':选中区域="选中区域"');
+    expect(商机页).toContain("v-for=\"区域 in ['全部区域', ...区域选项]\"");
+    expect(商机页).toContain('v-model="高级搜索草稿.区域"');
   });
 
   it("渠道商与商机卡片展示区域，与区域筛选口径一致", async () => {

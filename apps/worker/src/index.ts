@@ -3,6 +3,29 @@ export { 投递外部消息 } from "./external-delivery.js";
 export type { 健康任务结果, 健康任务载荷 } from "./health-task.js";
 export { 创建健康任务载荷, 处理健康任务 } from "./health-task.js";
 export {
+  type 内部Crm地区映射,
+  内部Crm客户端,
+  type 内部Crm客户端配置,
+  type 内部Crm查找结果,
+  type 内部Crm目录用户,
+  内部Crm错误,
+} from "./internal-crm-client.js";
+export {
+  type 内部Crm区管映射,
+  type 内部Crm商机快照,
+  type 内部Crm客户快照,
+  构建商机同步表单,
+  构建客户同步表单,
+} from "./internal-crm-mapper.js";
+export {
+  type 内部Crm同步工作器,
+  type 内部Crm同步工作器配置,
+  type 内部Crm数据库凭据行,
+  type 内部Crm运行凭据解析结果,
+  创建内部Crm同步工作器,
+  解析内部Crm运行凭据,
+} from "./internal-crm-worker.js";
+export {
   创建关键消息工作器,
   创建关键消息队列,
   创建外部投递工作器,
@@ -28,6 +51,7 @@ export {
   订单预审外部错误,
 } from "./order-preapproval-eteams.js";
 export {
+  生成收益核算表PDF,
   生成正式报价单PDF,
   生成订单预审报价单PDF,
   生成订单预审采购内容,
@@ -41,6 +65,7 @@ export {
   type 组织离职交接任务服务,
 } from "./org-offboarding-worker.js";
 export { 内存健康任务队列, 创建健康任务工作器, 创建健康任务队列, 投递健康任务 } from "./queue.js";
+export { 计算订单收益表 } from "./quote-profit-calculation.js";
 export { 报价收益任务存储 } from "./quote-profit-store.js";
 export { 启动报价收益任务服务 } from "./quote-profit-worker.js";
 export { 创建Redis连接配置 } from "./redis.js";

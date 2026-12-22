@@ -5,11 +5,11 @@
  * 必须在 main.ts 中最后导入，用于压过历史样式表里散落的多档字号。
  *
  * 统一口径：
- *   一级标题（页面标题）              22px / 700
- *   二级标题（面板、区块、卡片标题）   16px / 700
- *   指标数字（KPI 大数字）            23px / 700
- *   一级导航主菜单                    11px / 700（顶栏主菜单，仅以字重和间距强调）
- *   其余全部文字                      11px
+ *   一级标题（页面标题）              24px / 700
+ *   二级标题（面板、区块、卡片标题）   18px / 700
+ *   指标数字（KPI 大数字）            25px / 700
+ *   一级导航主菜单                    12px / 700（顶栏主菜单，仅以字重和间距强调）
+ *   其余全部文字                      12px
  *   字重仅两档：400（常规）、700（强调）
  *   字体族仅一套：var(--font)
  *
@@ -33,7 +33,12 @@
  * 零、根容器基准：避免 #app 继承 Element Plus 的 14px，形成不可见但审计可见的第五档字号
  * ------------------------------------------------------------------------- */
 #app {
-  font-size: 11px !important;
+  font-size: 12px !important;
+}
+
+body {
+  font-family: var(--font) !important;
+  font-size: 12px !important;
 }
 
 /* ---------------------------------------------------------------------------
@@ -51,6 +56,16 @@
 .v2-桌面布局 .v2-顶部业务导航 *,
 .v2-桌面布局 .v2-顶部业务导航 *::before,
 .v2-桌面布局 .v2-顶部业务导航 *::after,
+.notif-panel,
+.notif-panel *,
+.notif-panel *::before,
+.notif-panel *::after,
+.notif-toast,
+.notif-toast *,
+.notif-toast *::before,
+.notif-toast *::after,
+.v2-二级导航条,
+.v2-二级导航条 *,
 .状态页,
 .状态页 *,
 .状态页 *::before,
@@ -59,7 +74,7 @@
 }
 
 /* ---------------------------------------------------------------------------
- * 二、正文基准：除标题外，所有文字一律 11px
+ * 二、正文基准：除标题外，所有文字一律 12px
  * ------------------------------------------------------------------------- */
 .vui,
 .vui *,
@@ -67,9 +82,15 @@
 .v2-业务页:not(.v2-业务页-移动) *,
 .v2-桌面布局 .v2-顶部业务导航,
 .v2-桌面布局 .v2-顶部业务导航 *,
+.notif-panel,
+.notif-panel *,
+.notif-toast,
+.notif-toast *,
+.v2-二级导航条,
+.v2-二级导航条 *,
 .状态页,
 .状态页 * {
-  font-size: 11px !important;
+  font-size: 12px !important;
 }
 
 /* ---------------------------------------------------------------------------
@@ -77,6 +98,8 @@
  * ------------------------------------------------------------------------- */
 .vui *,
 .v2-桌面布局 .v2-顶部业务导航 *,
+.notif-panel *,
+.notif-toast *,
 .状态页 * {
   font-weight: 400 !important;
 }
@@ -104,6 +127,12 @@
 .vui .业务条目金额,
 .v2-桌面布局 .v2-顶部业务导航 strong,
 .v2-桌面布局 .v2-一级导航项 span,
+.notif-panel__header strong,
+.notif-panel .ni-title,
+.v2-桌面布局 .v2-顶部业务导航 .notif-count,
+.notif-toast__count,
+.notif-toast__head strong,
+.notif-toast__body strong,
 .状态页 .状态标签,
 .状态页 .主按钮 {
   font-weight: 700 !important;
@@ -119,19 +148,19 @@
 }
 
 /* ---------------------------------------------------------------------------
- * 四、一级标题 22px（页面标题）
+ * 四、一级标题 24px（页面标题）
  * ------------------------------------------------------------------------- */
 .vui h1,
 .vui .deal-title strong,
 .vui .customer-review-head strong,
 .v2-业务页:not(.v2-业务页-移动) h1,
 .状态页 h1 {
-  font-size: 22px !important;
+  font-size: 24px !important;
   font-weight: 700 !important;
 }
 
 /* ---------------------------------------------------------------------------
- * 五、二级标题 16px（面板标题、区块标题、卡片标题、弹窗标题）
+ * 五、二级标题 18px（面板标题、区块标题、卡片标题、弹窗标题）
  * ------------------------------------------------------------------------- */
 .vui h2,
 .vui h3,
@@ -145,54 +174,143 @@
 .v2-业务页:not(.v2-业务页-移动) .modal-title,
 .el-dialog__title,
 .el-message-box__title,
+.notif-panel__header strong,
+.notif-toast__head strong,
 .v2-桌面布局 .v2-导航品牌文字 strong {
-  font-size: 16px !important;
+  font-size: 18px !important;
   font-weight: 700 !important;
 }
 
 /* ---------------------------------------------------------------------------
- * 六、指标数字 23px（KPI 大数字，属于数据强调而非正文）
+ * 六、指标数字 25px（KPI 大数字，属于数据强调而非正文）
  * ------------------------------------------------------------------------- */
 .vui .metric-value strong,
 .v2-业务页:not(.v2-业务页-移动) .metric-value strong,
 .v2-业务页:not(.v2-业务页-移动) .stat-value,
 .v2-业务页:not(.v2-业务页-移动) .指标卡 strong {
-  font-size: 23px !important;
+  font-size: 25px !important;
   font-weight: 700 !important;
 }
 
 /* ---------------------------------------------------------------------------
- * 七、顶栏元素归位：品牌名按二级标题 16px，头像与图标压回正文 11px
+ * 七、顶栏元素归位：品牌名按二级标题 18px，头像与图标压回正文 12px
  * ------------------------------------------------------------------------- */
 .v2-桌面布局 .v2-顶部业务导航 .v2-导航品牌标识 {
-  font-size: 16px !important;
+  font-size: 18px !important;
   font-weight: 700 !important;
 }
 
 .v2-桌面布局 .v2-顶部业务导航 .v2-顶部头像 {
-  font-size: 11px !important;
+  font-size: 12px !important;
   font-weight: 700 !important;
 }
 
 .v2-桌面布局 .v2-顶部业务导航 .v2-顶部图标 {
-  font-size: 11px !important;
+  font-size: 12px !important;
 }
 
-/* 一级导航是用户高频识别入口，按全站四档字号口径使用正文 11px，以加粗和间距强调。 */
+/* 一级导航是用户高频识别入口，按全站四档字号口径使用正文 12px，以加粗和间距强调。 */
 .v2-桌面布局 .v2-顶部业务导航 .v2-一级导航 {
-  gap: 8px !important;
+  gap: 4px !important;
 }
 
 .v2-桌面布局 .v2-顶部业务导航 .v2-一级导航项,
 .v2-桌面布局 .v2-顶部业务导航 .v2-一级导航项 span {
-  font-size: 11px !important;
+  font-size: 12px !important;
   font-weight: 700 !important;
+}
+
+/* 放大字号后，列表页额外操作会把顶栏横向空间压满。
+ * 1920px 以下切换为紧凑栅格；正文仍保持 12px，只压缩留白，不缩字号。 */
+@media (max-width: 1919px) {
+  .v2-桌面布局 .v2-顶部业务导航 {
+    grid-template-columns: 174px minmax(0, 1fr) auto !important;
+    gap: 4px !important;
+    padding: 0 12px !important;
+  }
+
+  .v2-桌面布局 .v2-导航品牌 {
+    gap: 7px !important;
+  }
+
+  .v2-桌面布局 .v2-导航品牌标识 {
+    width: 30px !important;
+    height: 30px !important;
+  }
+
+  .v2-桌面布局 .v2-导航品牌文字 small {
+    display: none !important;
+  }
+
+  .v2-桌面布局 .v2-顶部业务导航 .v2-一级导航 {
+    gap: 2px !important;
+  }
+
+  .v2-桌面布局 .v2-顶部业务导航 .v2-一级导航项 {
+    min-height: 32px !important;
+    padding: 0 6px !important;
+    letter-spacing: 0 !important;
+  }
+
+  .v2-桌面布局 .v2-顶部业务动作 {
+    gap: 4px !important;
+  }
+
+  .v2-桌面布局 .v2-顶部主操作 {
+    padding: 0 8px !important;
+  }
+
+  .v2-桌面布局 .v2-顶部用户 {
+    gap: 4px !important;
+    padding-left: 6px !important;
+  }
+
+  .v2-桌面布局 .v2-顶部头像 {
+    width: 28px !important;
+    height: 28px !important;
+  }
+
+  .v2-桌面布局 .v2-顶部用户文案 {
+    max-width: 70px !important;
+  }
+
+  .v2-桌面布局 .v2-顶部退出,
+  .v2-桌面布局 .v2-修改密码 {
+    padding: 0 5px !important;
+  }
+}
+
+/* 1500px 以下隐藏品牌文字，避免固定操作槽与一级导航互相压盖。 */
+@media (max-width: 1500px) {
+  .v2-桌面布局 .v2-顶部业务导航 {
+    grid-template-columns: 34px minmax(0, 1fr) auto !important;
+  }
+
+  .v2-桌面布局 .v2-导航品牌文字 {
+    display: none !important;
+  }
+}
+
+@media (max-width: 1319px) {
+  .v2-桌面布局 .v2-顶部业务导航 {
+    grid-template-columns: 44px minmax(0, 1fr) auto !important;
+  }
+
+  .v2-桌面布局 .v2-导航品牌文字 {
+    display: none !important;
+  }
+}
+
+@media (max-width: 1366px) {
+  .v2-桌面布局 .v2-顶部业务导航 .v2-一级导航项 {
+    padding: 0 3px !important;
+  }
 }
 
 /* ---------------------------------------------------------------------------
  * 八、窄栏阶段条允许换行
  *     .flow-step / .step-item 的列宽只有 40~50px，原设计按 7~9px 字号排版；
- *     字号统一到 11px 后，若继续 nowrap + ellipsis 会出现「POC …」这类硬截断，
+ *     字号统一到 12px 后，若继续 nowrap + ellipsis 会出现「POC …」这类硬截断，
  *     这里改为换行展示，保证阶段名称完整可读。
  * ------------------------------------------------------------------------- */
 .vui .flow-step strong,
@@ -216,31 +334,31 @@
 .v2-桌面布局 code,
 .v2-桌面布局 kbd,
 .v2-桌面布局 samp {
-  font-size: 11px !important;
+  font-size: 12px !important;
 }
 
 /* ---------------------------------------------------------------------------
  * 十、弹窗关闭按钮「×」归位
  *     原生 button 不继承字族，历史样式又把它写成 20px/Arial，
  *     是全站唯一一处既不在四档字号、也不在统一字族内的文字。
- *     这里统一回全站字族与正文 11px，尺寸仍由各自按钮方框保证点击区域。
+ *     这里统一回全站字族与正文 12px，尺寸仍由各自按钮方框保证点击区域。
  * ------------------------------------------------------------------------- */
 .modal-close,
 [class*="弹窗"] > header > button {
   font-family: var(--font) !important;
-  font-size: 11px !important;
+  font-size: 12px !important;
 }
 
 /* ---------------------------------------------------------------------------
  * 十一、Element Plus 变量收口：弹层、下拉、分页跟随同一口径
  * ------------------------------------------------------------------------- */
 :root {
-  --el-font-size-extra-large: 11px;
-  --el-font-size-large: 11px;
-  --el-font-size-medium: 11px;
-  --el-font-size-base: 11px;
-  --el-font-size-small: 11px;
-  --el-font-size-extra-small: 11px;
+  --el-font-size-extra-large: 12px;
+  --el-font-size-large: 12px;
+  --el-font-size-medium: 12px;
+  --el-font-size-base: 12px;
+  --el-font-size-small: 12px;
+  --el-font-size-extra-small: 12px;
 }
 
 /* Element Plus 弹层是 Teleport 到 body 的，不在 .vui 作用域内，
@@ -256,5 +374,5 @@
 .el-message-box__close,
 .el-message,
 .el-message * {
-  font-size: 11px !important;
+  font-size: 12px !important;
 }

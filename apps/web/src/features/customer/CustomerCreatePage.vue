@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { ElMessage } from "element-plus";
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 
 import {
   上传报备附件,
   创建报备,
+  type 商机归属候选,
   type 报备附件,
+  查询商机归属候选,
   查询阶段9全部,
   type 阶段9记录,
 } from "../../api/business-client.js";
@@ -19,6 +21,13 @@ const 提交中 = ref(false);
 const 已存在客户 = ref<阶段9记录[]>([]);
 const 步骤索引 = ref(0);
 const 附件列表 = ref<报备附件[]>([]);
+const 归属候选 = ref<商机归属候选>({
+  regionId: "",
+  regionName: "",
+  regionManagers: [],
+  primaryPartners: [],
+  secondaryPartners: [],
+});
 const 附件上传中 = ref(false);
 const 附件大小上限 = 10 * 1024 * 1024;
 
@@ -74,6 +83,7 @@ const 表单 = reactive({
   同时报备商机: false,
   项目名称: "",
   预计端点范围: "",
+  区管销售: "",
   保护期天数: 180,
   项目备注: "",
 });
@@ -166,6 +176,7 @@ const 校验项 = computed(() => [
     标签: "项目信息",
     通过: !表单.同时报备商机 || Boolean(表单.项目名称.trim() && 表单.预计端点范围.trim()),
   },
+  { 标签: "区管销售", 通过: !表单.同时报备商机 || Boolean(表单.区管销售) },
   { 标签: "查重通过", 通过: 查重结果.value.length === 0 },
 ]);
 
@@ -195,12 +206,26 @@ const 客户名称提示 = computed(() => {
 
 onMounted(async () => {
   try {
-    const 结果 = await 查询阶段9全部("registrations");
+    const [结果, 候选] = await Promise.all([查询阶段9全部("registrations"), 查询商机归属候选({})]);
     已存在客户.value = 结果.数据;
+    归属候选.value = 候选;
+    if (候选.regionManagers.length === 1) {
+      表单.区管销售 = 候选.regionManagers[0]?.userId || "";
+    }
   } catch {
     已存在客户.value = [];
   }
 });
+
+watch(
+  () => 表单.同时报备商机,
+  (开启) => {
+    if (!开启) return;
+    if (!表单.区管销售 && 归属候选.value.regionManagers.length === 1) {
+      表单.区管销售 = 归属候选.value.regionManagers[0]?.userId || "";
+    }
+  },
+);
 
 async function 提交() {
   if (提交中.value) return;
@@ -233,6 +258,7 @@ async function 提交() {
         ? {
             projectName: 表单.项目名称.trim(),
             endpointRange: 表单.预计端点范围.trim(),
+            assignedRegionManagerUserId: 表单.区管销售,
             protectDays: 表单.保护期天数,
             projectNotes: 表单.项目备注.trim(),
           }
@@ -456,6 +482,20 @@ function 移除附件(编号: string) {
                       {{ 范围 }}
                     </option>
                   </select>
+                </div>
+                <div class="form-field">
+                  <label class="form-label required">区管销售</label>
+                  <select v-model="表单.区管销售" class="form-control">
+                    <option value="">请选择本区域区管销售</option>
+                    <option
+                      v-for="区管 in 归属候选.regionManagers"
+                      :key="区管.userId"
+                      :value="区管.userId"
+                    >
+                      {{ 区管.displayName }}（{{ 区管.username }}）
+                    </option>
+                  </select>
+                  <div class="helper">审核通过后自动生成的商机会归属该区管销售。</div>
                 </div>
                 <div class="form-field">
                   <label class="form-label">申请保护期</label>

@@ -15,10 +15,11 @@ import {
   创建业务数据服务,
   type 当前业务用户,
   type 移动端幂等参数,
+  type 阶段9查询参数,
   type 阶段9模块,
 } from "./business-store.js";
 import { 移除产品价格字段 } from "./product-price-visibility.js";
-import { 构建报价试算公开视图, 解析报价类型 } from "./quote-visibility.js";
+import { 构建快速报价公开视图, 构建报价试算公开视图, 解析报价类型 } from "./quote-visibility.js";
 import { 移除敏感字段 } from "./sensitive-fields.js";
 
 interface 业务路由参数 {
@@ -187,6 +188,15 @@ export function 创建业务路由(参数: 业务路由参数): Router {
   router.get("/dashboard/stats", async (req, res, next) => {
     try {
       res.json(成功(req, 参数.build, await service.读取概览(读取用户(req))));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.get("/stage9/regional-overview", async (req, res, next) => {
+    try {
+      const 月份 = typeof req.query.month === "string" ? req.query.month : undefined;
+      res.json(成功(req, 参数.build, await service.读取区域经营总览(读取用户(req), 月份)));
     } catch (error) {
       next(error);
     }
@@ -394,6 +404,24 @@ export function 创建业务路由(参数: 业务路由参数): Router {
   });
   router.get("/registrations", 列表处理器(service, 参数.build, "registrations", 读取用户));
   router.get("/registrations/:id", 详情处理器(service, 参数.build, "registrations", 读取用户));
+  router.delete("/registrations/:id", async (req, res, next) => {
+    try {
+      res.json(
+        成功(
+          req,
+          参数.build,
+          await service.删除业务记录(
+            "customer",
+            读取路由参数(req, "id"),
+            req.body || {},
+            读取用户(req),
+          ),
+        ),
+      );
+    } catch (error) {
+      next(error);
+    }
+  });
   router.post("/registrations", async (req, res, next) => {
     try {
       const 用户 = 读取用户(req);
@@ -438,6 +466,34 @@ export function 创建业务路由(参数: 业务路由参数): Router {
   });
 
   router.get("/opportunities", 列表处理器(service, 参数.build, "opportunities", 读取用户));
+  router.get("/opportunities/assignment-options", async (req, res, next) => {
+    try {
+      const 用户 = 读取用户(req);
+      if (!用户) {
+        throw new 应用错误("V3_AUTH_REQUIRED", "请先登录后再读取商机归属候选。", 401);
+      }
+      res.json(
+        成功(
+          req,
+          参数.build,
+          await service.查询商机归属候选(
+            {
+              registrationId: 读取查询文本(req, "registrationId"),
+              partnerId: 读取查询文本(req, "partnerId"),
+              regionId: 读取查询文本(req, "regionId"),
+              primaryPartnerId: 读取查询文本(req, "primaryPartnerId"),
+              includeUnclassifiedPartners: ["1", "true", "yes"].includes(
+                String(req.query.includeUnclassifiedPartners || "").toLowerCase(),
+              ),
+            },
+            用户,
+          ),
+        ),
+      );
+    } catch (error) {
+      next(error);
+    }
+  });
   router.post(
     "/opportunities/followup-attachments",
     解析商机跟进附件上传(商机跟进附件上传.single("file")),
@@ -524,6 +580,24 @@ export function 创建业务路由(参数: 业务路由参数): Router {
     },
   );
   router.get("/opportunities/:id", 详情处理器(service, 参数.build, "opportunities", 读取用户));
+  router.delete("/opportunities/:id", async (req, res, next) => {
+    try {
+      res.json(
+        成功(
+          req,
+          参数.build,
+          await service.删除业务记录(
+            "opportunity",
+            读取路由参数(req, "id"),
+            req.body || {},
+            读取用户(req),
+          ),
+        ),
+      );
+    } catch (error) {
+      next(error);
+    }
+  });
   router.post("/opportunities", async (req, res, next) => {
     try {
       const 用户 = 读取用户(req);
@@ -572,10 +646,28 @@ export function 创建业务路由(参数: 业务路由参数): Router {
   });
   router.post("/quotes/workload-preview", async (req, res, next) => {
     try {
+      const 用户 = 读取用户(req);
       const 报价类型 = 解析报价类型(req.body?.quoteTypeCode ?? req.body?.报价类型);
       res.json(
-        成功(req, 参数.build, 构建报价试算公开视图(await service.试算报价(req.body), 报价类型)),
+        成功(
+          req,
+          参数.build,
+          构建报价试算公开视图(await service.试算报价(req.body, 用户), 报价类型),
+        ),
       );
+    } catch (error) {
+      next(error);
+    }
+  });
+  router.post("/quotes/quick-preview", async (req, res, next) => {
+    try {
+      const 用户 = 读取用户(req);
+      const 用户上下文 = await service.读取当前用户上下文(用户);
+      const 是渠道用户 =
+        ["partner_admin", "staff"].includes(用户上下文?.roleCode || "") ||
+        用户上下文?.dataScopeCode === "partner";
+      const 试算 = await service.试算报价(req.body, 用户);
+      res.json(成功(req, 参数.build, 构建快速报价公开视图(试算, 是渠道用户)));
     } catch (error) {
       next(error);
     }
@@ -752,6 +844,24 @@ export function 创建业务路由(参数: 业务路由参数): Router {
       next(error);
     }
   });
+  router.delete("/orders/:id", async (req, res, next) => {
+    try {
+      res.json(
+        成功(
+          req,
+          参数.build,
+          await service.删除业务记录(
+            "order",
+            读取路由参数(req, "id"),
+            req.body || {},
+            读取用户(req),
+          ),
+        ),
+      );
+    } catch (error) {
+      next(error);
+    }
+  });
   router.post("/orders/:id/revision-requests", async (req, res, next) => {
     try {
       res.json(
@@ -876,6 +986,24 @@ export function 创建业务路由(参数: 业务路由参数): Router {
 
   router.get("/partners", 列表处理器(service, 参数.build, "partners", 读取用户));
   router.get("/partners/:id", 详情处理器(service, 参数.build, "partners", 读取用户));
+  router.delete("/partners/:id", async (req, res, next) => {
+    try {
+      res.json(
+        成功(
+          req,
+          参数.build,
+          await service.删除业务记录(
+            "partner",
+            读取路由参数(req, "id"),
+            req.body || {},
+            读取用户(req),
+          ),
+        ),
+      );
+    } catch (error) {
+      next(error);
+    }
+  });
   router.get("/users", 列表处理器(service, 参数.build, "users", 读取用户));
   router.get("/products", 列表处理器(service, 参数.build, "products", 读取用户));
   router.get("/products/stats", async (req, res, next) => {
@@ -1070,6 +1198,14 @@ export function 创建业务路由(参数: 业务路由参数): Router {
       next(error);
     }
   });
+  router.delete("/open-api/clients/:id", async (req, res, next) => {
+    try {
+      await service.删除开放接口客户端(读取路由参数(req, "id"), 读取用户(req));
+      res.json(成功(req, 参数.build, { id: 读取路由参数(req, "id") }));
+    } catch (error) {
+      next(error);
+    }
+  });
   router.get("/open-api/logs", async (req, res, next) => {
     try {
       res.json(成功(req, 参数.build, await service.查询开放接口日志(读取正整数(req, "limit", 80))));
@@ -1165,11 +1301,28 @@ export function 创建业务路由(参数: 业务路由参数): Router {
   router.post("/mobile/quotes/workload-preview", async (req, res, next) => {
     try {
       // 移动端试算与桌面端共用同一取价口径，标准报价必须在出口统一脱敏。
-      读取移动用户(req);
+      const 用户 = await 读取移动用户(req);
       const 报价类型 = 解析报价类型(req.body?.quoteTypeCode ?? req.body?.报价类型);
       res.json(
-        成功(req, 参数.build, 构建报价试算公开视图(await service.试算报价(req.body), 报价类型)),
+        成功(
+          req,
+          参数.build,
+          构建报价试算公开视图(await service.试算报价(req.body, 用户), 报价类型),
+        ),
       );
+    } catch (error) {
+      next(error);
+    }
+  });
+  router.post("/mobile/quotes/quick-preview", async (req, res, next) => {
+    try {
+      const 用户 = 读取移动用户(req);
+      const 用户上下文 = await service.读取当前用户上下文(用户);
+      const 是渠道用户 =
+        ["partner_admin", "staff"].includes(用户上下文?.roleCode || "") ||
+        用户上下文?.dataScopeCode === "partner";
+      const 试算 = await service.试算报价(req.body, 用户);
+      res.json(成功(req, 参数.build, 构建快速报价公开视图(试算, 是渠道用户)));
     } catch (error) {
       next(error);
     }
@@ -1343,6 +1496,62 @@ export function 创建业务路由(参数: 业务路由参数): Router {
     }
   });
 
+  router.get("/open/v1/opportunities/:id", async (req, res, next) => {
+    const startedAt = performance.now();
+    const resource = "opportunities";
+    const 令牌诊断 = 读取开放接口访问令牌诊断(req, 参数.sessionSecret || "");
+    let clientId = "";
+    try {
+      const 身份 = await service.读取开放接口身份(读取开放接口令牌(req));
+      clientId = 身份.clientId;
+      校验开放接口资源权限(身份.allowedResources, resource);
+      const 用户 = 读取开放接口业务用户(req, 身份);
+      const 数据 = await service.查询详情("opportunities", 读取路由参数(req, "id"), 用户, true);
+      await service.记录开放接口调用({
+        clientId,
+        requestId: req.requestId,
+        resourceCode: resource,
+        actionCode: "read",
+        resultCode: "success",
+        statusCode: 200,
+        durationMs: Math.round(performance.now() - startedAt),
+        method: req.method,
+        path: req.originalUrl,
+        ip: 读取客户端IP(req),
+        message: "OpenAPI商机详情读取成功",
+        extra: {
+          ...令牌诊断,
+          appKey: 身份.appKey,
+          clientName: 身份.clientName,
+          allowedResourceCount: 身份.allowedResources.length,
+          operation: "detail",
+        },
+      });
+      res.json(成功(req, 参数.build, 数据));
+    } catch (error) {
+      await service.记录开放接口调用({
+        clientId,
+        requestId: req.requestId,
+        resourceCode: resource,
+        actionCode: "read",
+        resultCode: "failed",
+        statusCode: error instanceof 应用错误 ? error.statusCode : 500,
+        durationMs: Math.round(performance.now() - startedAt),
+        method: req.method,
+        path: req.originalUrl,
+        ip: 读取客户端IP(req),
+        message: error instanceof Error ? error.message : "OpenAPI商机详情读取失败",
+        extra: {
+          ...令牌诊断,
+          operation: "detail",
+          errorCode: error instanceof 应用错误 ? error.code : "V3_OPEN_API_RESOURCE_INTERNAL_ERROR",
+          errorMessage: error instanceof Error ? error.message : "OpenAPI商机详情读取失败",
+        },
+      });
+      next(error);
+    }
+  });
+
   router.get("/open/v1/:module", async (req, res, next) => {
     const startedAt = performance.now();
     const resource = 读取路由参数(req, "module");
@@ -1354,7 +1563,8 @@ export function 创建业务路由(参数: 业务路由参数): Router {
       校验开放接口资源权限(身份.allowedResources, resource);
       const 模块 = 读取开放资源模块(resource);
       const 用户 = 读取开放接口业务用户(req, 身份);
-      const 数据 = await service.查询列表(模块, 读取查询(req), 用户);
+      const 查询 = 模块 === "opportunities" ? 读取开放商机查询(req) : 读取查询(req);
+      const 数据 = await service.查询列表(模块, 查询, 用户);
       const 响应数据 = 模块 === "products" ? await 按角色清理产品价格(service, 用户, 数据) : 数据;
       await service.记录开放接口调用({
         clientId,
@@ -1373,6 +1583,7 @@ export function 创建业务路由(参数: 业务路由参数): Router {
           appKey: 身份.appKey,
           clientName: 身份.clientName,
           allowedResourceCount: 身份.allowedResources.length,
+          ...(模块 === "opportunities" ? { operation: "list" } : {}),
         },
       });
       res.json(成功(req, 参数.build, 响应数据));
@@ -1702,7 +1913,7 @@ function 读取路由参数(req: Request, key: string): string {
   return "";
 }
 
-function 读取查询(req: Request) {
+function 读取查询(req: Request): 阶段9查询参数 {
   return {
     keyword: 读取查询文本(req, "keyword") || 读取查询文本(req, "q"),
     module: 读取查询文本(req, "module"),
@@ -1719,6 +1930,75 @@ function 读取查询(req: Request) {
     page: 读取正整数(req, "page", 1),
     pageSize: Math.min(读取正整数(req, "pageSize", 20), 100),
   };
+}
+
+function 读取开放商机查询(req: Request): 阶段9查询参数 {
+  const 查询 = 读取查询(req);
+  const updatedAfter = 解析开放商机更新时间(req, "updatedAfter", "包含边界");
+  const updatedBefore = 解析开放商机更新时间(req, "updatedBefore", "不包含边界");
+  if (updatedAfter && updatedBefore && Date.parse(updatedAfter) > Date.parse(updatedBefore)) {
+    throw new 应用错误(
+      "V3_OPEN_API_UPDATED_RANGE_INVALID",
+      "updatedAfter 不能晚于 updatedBefore。",
+      400,
+    );
+  }
+  return {
+    ...查询,
+    ...(updatedAfter ? { updatedAfter } : {}),
+    ...(updatedBefore ? { updatedBefore } : {}),
+    返回商机联动: true,
+  };
+}
+
+/** 只接受带时区的 ISO 8601 时间，避免服务器会话时区改变增量同步边界。 */
+function 解析开放商机更新时间(
+  req: Request,
+  key: "updatedAfter" | "updatedBefore",
+  boundary: string,
+): string | undefined {
+  const value = 读取查询文本(req, key);
+  if (!value) return undefined;
+  const 错误代码 =
+    key === "updatedAfter"
+      ? "V3_OPEN_API_UPDATED_AFTER_INVALID"
+      : "V3_OPEN_API_UPDATED_BEFORE_INVALID";
+  const match =
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(Z|([+-])(\d{2}):(\d{2}))$/.exec(
+      value,
+    );
+  if (!match) {
+    throw new 应用错误(
+      错误代码,
+      `${key} 必须是带时区的 ISO 8601 时间，例如 2026-11-10T00:00:00+08:00；当前值不符合要求。`,
+      400,
+    );
+  }
+  const [, 年, 月, 日, 时, 分, 秒, , 时区, 符号, 偏移时, 偏移分] = match;
+  const date = new Date(
+    Date.UTC(Number(年), Number(月) - 1, Number(日), Number(时), Number(分), Number(秒)),
+  );
+  const 日期有效 =
+    date.getUTCFullYear() === Number(年) &&
+    date.getUTCMonth() === Number(月) - 1 &&
+    date.getUTCDate() === Number(日) &&
+    date.getUTCHours() === Number(时) &&
+    date.getUTCMinutes() === Number(分) &&
+    date.getUTCSeconds() === Number(秒);
+  const 时区有效 =
+    时区 === "Z" ||
+    (Number(偏移时) <= 14 &&
+      Number(偏移分) <= 59 &&
+      !(Number(偏移时) === 14 && Number(偏移分) !== 0) &&
+      (符号 === "+" || 符号 === "-"));
+  if (!日期有效 || !时区有效) {
+    throw new 应用错误(
+      错误代码,
+      `${key} 必须是有效的带时区 ISO 8601 时间，${key} 取${boundary}；当前值不符合要求。`,
+      400,
+    );
+  }
+  return value;
 }
 
 function 读取产品类型(req: Request): "feature" | "hardware" | "package" | undefined {
@@ -1898,7 +2178,10 @@ function 是超级管理员专属业务接口(req: Request): boolean {
   ].some((prefix) => path === prefix || path.startsWith(prefix + "/"));
 }
 
-function 读取当前业务用户(req: Request, 参数: 业务路由参数): 当前业务用户 | null {
+export function 读取当前业务用户(
+  req: Request,
+  参数: Pick<业务路由参数, "sessionSecret" | "env">,
+): 当前业务用户 | null {
   const 会话参数 = {
     sessionSecret: 参数.sessionSecret || "",
     ...(参数.env ? { env: 参数.env } : {}),

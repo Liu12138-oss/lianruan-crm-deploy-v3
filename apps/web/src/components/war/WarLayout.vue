@@ -1,23 +1,29 @@
 <script setup lang="ts">
-defineProps<{
-  listTitle: string;
-  listCount?: string;
-  searchPlaceholder?: string;
-  modelValue?: string;
-  tabs?: string[];
-  activeTab?: string;
-  区域列表?: string[];
-  选中区域?: string;
-  层级列表?: string[];
-  选中层级?: string;
-  排序选项?: string[];
-  选中排序?: string;
-  动态?: Array<{ 标题: string; 说明?: string; 时间?: string }>;
-  步骤?: string[];
-  当前步骤?: number;
-  流程标题?: string;
-  流程说明?: string;
-}>();
+withDefaults(
+  defineProps<{
+    listTitle: string;
+    listCount?: string;
+    searchPlaceholder?: string;
+    显示搜索?: boolean;
+    /** 列表只做展示时隐藏搜索、页签、区域、排序和自定义工具，仅保留标题与数量。 */
+    仅列表?: boolean;
+    modelValue?: string;
+    tabs?: string[];
+    activeTab?: string;
+    区域列表?: string[];
+    选中区域?: string;
+    层级列表?: string[];
+    选中层级?: string;
+    排序选项?: string[];
+    选中排序?: string;
+    动态?: Array<{ 标题: string; 说明?: string; 时间?: string }>;
+    步骤?: string[];
+    当前步骤?: number;
+    流程标题?: string;
+    流程说明?: string;
+  }>(),
+  { 显示搜索: true, 仅列表: false },
+);
 
 defineEmits<{
   切换标签: [tab: string];
@@ -31,12 +37,12 @@ defineEmits<{
 <template>
   <div class="war-layout">
     <aside class="war-panel war-list">
-      <div class="war-list-head">
+      <div class="war-list-head" :class="{ 仅列表 }">
         <div class="war-title-row">
           <strong>{{ listTitle }}</strong>
           <span v-if="listCount" class="count-badge">{{ listCount }}</span>
         </div>
-        <label class="war-search">
+        <label v-if="显示搜索 && !仅列表" class="war-search">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
             <circle cx="11" cy="11" r="7" />
             <path d="M20 20l-3.5-3.5" />
@@ -47,7 +53,7 @@ defineEmits<{
             @input="$emit('update:modelValue', ($event.target as HTMLInputElement).value)"
           />
         </label>
-        <div v-if="tabs?.length" class="war-tabs">
+        <div v-if="tabs?.length && !仅列表" class="war-tabs">
           <button
             v-for="tab in tabs"
             :key="tab"
@@ -59,7 +65,7 @@ defineEmits<{
             {{ tab }}
           </button>
         </div>
-        <div v-if="区域列表?.length" class="war-region">
+        <div v-if="区域列表?.length && !仅列表" class="war-region">
           <label>区域范围</label>
           <select
             :value="选中区域 || '全部区域'"
@@ -70,7 +76,7 @@ defineEmits<{
             </option>
           </select>
         </div>
-        <div v-if="层级列表?.length" class="war-region">
+        <div v-if="层级列表?.length && !仅列表" class="war-region">
           <label>分销等级</label>
           <select
             :value="选中层级 || '全部层级'"
@@ -81,7 +87,7 @@ defineEmits<{
             </option>
           </select>
         </div>
-        <div v-if="排序选项?.length" class="war-region">
+        <div v-if="排序选项?.length && !仅列表" class="war-region">
           <label>排序方式</label>
           <select
             :value="选中排序 || 排序选项[0]"
@@ -90,7 +96,7 @@ defineEmits<{
             <option v-for="选项 in 排序选项" :key="选项" :value="选项">{{ 选项 }}</option>
           </select>
         </div>
-        <slot name="list-tools" />
+        <slot v-if="!仅列表" name="list-tools" />
       </div>
       <div class="war-list-body">
         <slot name="list" />
@@ -141,3 +147,22 @@ defineEmits<{
     </aside>
   </div>
 </template>
+
+<style scoped>
+.war-list-head.仅列表 {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 10px 5px;
+}
+
+.war-list-head.仅列表 .war-title-row {
+  min-height: 22px;
+  margin-bottom: 0;
+  align-items: center;
+}
+
+.war-list-head.仅列表 .war-title-row strong {
+  line-height: 22px;
+}
+</style>

@@ -58,6 +58,20 @@ describe("移动端业务接口", () => {
     expect(response.body.data).toHaveProperty("分页");
   });
 
+  it("移动端快速报价使用只读试算接口并返回参考价标记", async () => {
+    const { app, token } = await 获取移动端令牌();
+
+    const response = await request(app)
+      .post("/api/mobile/quotes/quick-preview")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ endpoints: 10, productIds: [], hardwareItems: [], itemQuantities: {} })
+      .expect(200);
+
+    expect(response.body.success).toBe(true);
+    expect(response.body.data.quickQuote).toBe(true);
+    expect(response.body.data).toHaveProperty("total");
+  });
+
   it("拒绝伪造的历史页面令牌", async () => {
     const app = 创建应用({ env: 环境变量 });
 

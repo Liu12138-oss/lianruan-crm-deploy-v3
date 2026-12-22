@@ -28,6 +28,8 @@ const 路由器 = useRouter();
 const 外壳前缀 = use外壳前缀();
 const 路由 = useRoute();
 const 会话 = useSessionStore();
+/** 渠道端复用管理端报价详情结构，但只展示点数和总价，不展示单价、小计。 */
+const 是渠道报价端 = computed(() => 外壳前缀.value === "/partner");
 const 加载中 = ref(false);
 const 错误 = ref("");
 const 报价列表 = ref<阶段9记录[]>([]);
@@ -116,6 +118,7 @@ const 内部管理员 = computed(() => 是内部管理员(会话.user));
 const 当前报价业务类型 = computed(() => 记录业务类型(当前报价.value));
 const 当前报价业务类型名称 = computed(() => 业务类型名称(当前报价业务类型.value, "报价"));
 const 当前报价是标准报价 = computed(() => 是标准报价(当前报价.value));
+const 当前报价隐藏明细价格 = computed(() => 是渠道报价端.value || 当前报价是标准报价.value);
 const 当前关联产品订单 = computed(() => {
   const 项 = 当前报价.value?.原始数据?.linkedProductOrders;
   return Array.isArray(项) ? (项 as Array<Record<string, unknown>>) : [];
@@ -195,6 +198,13 @@ const 历史明细缺失价格 = computed(() => 历史缺价序号.value.size > 
 
 function 明细金额文本(序号: number, 值: unknown): string {
   return 历史缺价序号.value.has(序号) ? "历史未记录" : 金额文本(值);
+}
+
+/** 脱敏报价只展示点数或数量，去掉数据库数值末尾多余的小数位。 */
+function 明细数量文本(值: unknown): string {
+  const 数值 = Number(值);
+  if (值 === "" || 值 === null || 值 === undefined || !Number.isFinite(数值)) return "—";
+  return String(数值);
 }
 
 const 指标 = computed<指标项[]>(() => {
@@ -444,31 +454,37 @@ async function 转单成功(订单: 阶段9记录) {
                 </div>
               </header>
               <div class="panel-body flush">
-                <p v-if="历史明细缺失价格" class="报价提示">
+                <p v-if="历史明细缺失价格 && !是渠道报价端" class="报价提示">
                   该历史报价的总金额已保留，但旧快照未记录明细单价和小计。请重新试算后再保存，系统不会自动拆分或覆盖原总额。
                 </p>
                 <table class="vui-table">
                   <thead>
                     <tr>
                       <th>模块 / 产品</th>
-                      <th>数量</th>
-                      <th v-if="!当前报价是标准报价">单价</th>
-                      <th v-if="!当前报价是标准报价">小计</th>
+                      <th>{{ 当前报价隐藏明细价格 ? "点数/数量" : "数量" }}</th>
+                      <th v-if="!当前报价隐藏明细价格">单价</th>
+                      <th v-if="!当前报价隐藏明细价格">小计</th>
                     </tr>
                   </thead>
                   <tbody>
                     <tr v-for="(项, 序号) in 明细(当前报价)" :key="序号">
                       <td>{{ 文本(取数(项.名称, 项.name, 项.itemName), "未命名项") }}</td>
-                      <td>{{ 文本(取数(项.数量, 项.quantity), "—") }}</td>
-                      <td v-if="!当前报价是标准报价">
+                      <td>
+                        {{
+                          当前报价隐藏明细价格
+                            ? 明细数量文本(取数(项.数量, 项.quantity))
+                            : 文本(取数(项.数量, 项.quantity), "—")
+                        }}
+                      </td>
+                      <td v-if="!当前报价隐藏明细价格">
                         {{ 明细金额文本(序号, 取数(项.单价, 项.unitPrice)) }}
                       </td>
-                      <td v-if="!当前报价是标准报价">
+                      <td v-if="!当前报价隐藏明细价格">
                         {{ 明细金额文本(序号, 取数(项.小计, 项.lineAmount)) }}
                       </td>
                     </tr>
                     <tr v-if="!明细(当前报价).length">
-                      <td :colspan="当前报价是标准报价 ? 2 : 4" class="war-empty">
+                      <td :colspan="当前报价隐藏明细价格 ? 2 : 4" class="war-empty">
                         该报价没有明细记录。
                       </td>
                     </tr>
@@ -506,13 +522,13 @@ async function 转单成功(订单: 阶段9记录) {
                     <span>工作量</span>
                     <strong>{{ 文本(字段(当前报价, "workloadSummary"), "未计算") }}</strong>
                   </div>
-                  <div class="info-item">
+                  <div v-if="!是渠道报价端" class="info-item">
                     <span>价格版本</span><strong>{{ 价格版本 }}</strong>
                   </div>
-                  <div class="info-item">
+                  <div v-if="!是渠道报价端" class="info-item">
                     <span>取价时间</span><strong>{{ 取价时间 }}</strong>
                   </div>
-                  <div class="info-item">
+                  <div v-if="!是渠道报价端" class="info-item">
                     <span>规则生效时间</span><strong>{{ 价格规则生效时间 }}</strong>
                   </div>
                   <div class="info-item">

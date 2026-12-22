@@ -260,6 +260,257 @@ describe("V2真实页面兼容接口", () => {
     expect(回显?.email).toBe(`${批次}_b@example.com`);
   });
 
+  it("超级管理员维护登录用户名时校验格式唯一性并写审计，改名后角色和密码保留", async () => {
+    const app = 创建应用({ env: 测试环境变量 });
+    const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });
+    const 批次 = `username_edit_${Date.now()}`;
+    const 账号A = `${批次}_a`;
+    const 账号B = `${批次}_b`;
+    const 新用户名 = `${批次}_a_new`;
+    const 密码 = "LrCRM@2026!";
+
+    try {
+      await request(app)
+        .post("/api/v2/users")
+        .send({
+          id: 账号A,
+          username: 账号A,
+          name: `${批次}-账号甲`,
+          role: "staff",
+          password: 密码,
+          status: "active",
+        })
+        .expect(200);
+      await request(app)
+        .post("/api/v2/users")
+        .send({
+          id: 账号B,
+          username: 账号B,
+          name: `${批次}-账号乙`,
+          role: "staff",
+          status: "active",
+        })
+        .expect(200);
+
+      const 创建用户 = await pool.query<{ id: string }>(
+        "SELECT id::text AS id FROM iam.users WHERE v2_source_id=$1 LIMIT 1",
+        [账号A],
+      );
+      const 用户UUID = 创建用户.rows[0]?.id;
+      expect(用户UUID).toBeTruthy();
+
+      const 空用户名 = await request(app)
+        .put(`/api/v2/users/${encodeURIComponent(账号A)}`)
+        .send({ username: "" })
+        .expect(400);
+      expect(空用户名.body.error).toContain("请输入登录用户名");
+
+      const 过短用户名 = await request(app)
+        .put(`/api/v2/users/${encodeURIComponent(账号A)}`)
+        .send({ username: "ab" })
+        .expect(400);
+      expect(过短用户名.body.error).toContain("3 至 64 位");
+
+      const 非法用户名 = await request(app)
+        .put(`/api/v2/users/${encodeURIComponent(账号A)}`)
+        .send({ username: `${批次} 非法` })
+        .expect(400);
+      expect(非法用户名.body.error).toContain("仅支持字母、数字");
+
+      const 重名 = await request(app)
+        .put(`/api/v2/users/${encodeURIComponent(账号A)}`)
+        .send({ username: 账号B })
+        .expect(409);
+      expect(重名.body.error).toContain("已被其他账号使用");
+
+      const 改名 = await request(app)
+        .put(`/api/v2/users/${encodeURIComponent(账号A)}`)
+        .send({ username: 新用户名, name: `${批次}-账号甲已改名` })
+        .expect(200);
+      expect(改名.body.data.username).toBe(新用户名);
+      expect(改名.body.data.requiresRelogin).toBe(false);
+
+      await request(app)
+        .post("/api/v2/auth/login")
+        .send({ username: 账号A, password: 密码 })
+        .expect(401);
+      const 新登录 = await request(app)
+        .post("/api/v2/auth/login")
+        .send({ username: 新用户名, password: 密码 })
+        .expect(200);
+      expect(新登录.body.user.username).toBe(新用户名);
+      expect(新登录.body.user.role).toBe("staff");
+
+      const 关联结果 = await pool.query<{
+        username: string;
+        role_count: number;
+        password_count: number;
+      }>(
+        `
+        SELECT u.username::text AS username,
+               (SELECT count(*)::int FROM iam.user_roles ur WHERE ur.user_id=u.id) AS role_count,
+               (SELECT count(*)::int FROM iam.password_credentials pc WHERE pc.user_id=u.id) AS password_count
+        FROM iam.users u
+        WHERE u.id=$1::uuid
+        `,
+        [用户UUID],
+      );
+      expect(关联结果.rows[0]).toEqual({ username: 新用户名, role_count: 1, password_count: 1 });
+
+      const 审计结果 = await pool.query<{
+        module_code: string;
+        action_code: string;
+        actor_username: string;
+        before_json: { username?: string };
+        after_json: { username?: string };
+      }>(
+        `
+        SELECT module_code, action_code, actor_username, before_json, after_json
+        FROM audit.audit_logs
+        WHERE action_code='account.username_updated' AND target_id=$1
+        ORDER BY created_at DESC
+        LIMIT 1
+        `,
+        [用户UUID],
+      );
+      expect(审计结果.rows[0]).toMatchObject({
+        module_code: "organization",
+        action_code: "account.username_updated",
+        actor_username: "liulonghai",
+        before_json: { username: 账号A },
+        after_json: { username: 新用户名 },
+      });
+    } finally {
+      const 目标编号 = [账号A, 账号B];
+      await pool
+        .query(
+          "DELETE FROM audit.audit_logs WHERE target_id IN (SELECT id::text FROM iam.users WHERE v2_source_id = ANY($1::text[]))",
+          [目标编号],
+        )
+        .catch(() => {});
+      await pool
+        .query(
+          "DELETE FROM iam.password_credentials WHERE user_id IN (SELECT id FROM iam.users WHERE v2_source_id = ANY($1::text[]))",
+          [目标编号],
+        )
+        .catch(() => {});
+      await pool
+        .query(
+          "DELETE FROM iam.user_roles WHERE user_id IN (SELECT id FROM iam.users WHERE v2_source_id = ANY($1::text[]))",
+          [目标编号],
+        )
+        .catch(() => {});
+      await pool
+        .query("DELETE FROM iam.users WHERE v2_source_id = ANY($1::text[])", [目标编号])
+        .catch(() => {});
+      await pool.end();
+    }
+  });
+
+  it("历史账号只修改其他资料时不会因登录用户名格式被拦截", async () => {
+    const app = 创建应用({ env: 测试环境变量 });
+    const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });
+    const 历史用户名 = `历史账号_${Date.now()}`;
+
+    try {
+      const 插入 = await pool.query<{ id: string }>(
+        `
+        INSERT INTO iam.users(username, display_name, status_code, extra_json)
+        VALUES($1::citext, $2, 'active', $3::jsonb)
+        RETURNING id::text AS id
+        `,
+        [
+          历史用户名,
+          "历史账号",
+          JSON.stringify({
+            id: 历史用户名,
+            userId: 历史用户名,
+            username: 历史用户名,
+            name: "历史账号",
+          }),
+        ],
+      );
+      const 用户UUID = 插入.rows[0]?.id;
+      expect(用户UUID).toBeTruthy();
+
+      const 保存 = await request(app)
+        .put(`/api/v2/users/${encodeURIComponent(历史用户名)}`)
+        .send({ username: 历史用户名, name: "历史账号-仅改姓名" })
+        .expect(200);
+      expect(保存.body.data.username).toBe(历史用户名);
+      expect(保存.body.data.name).toBe("历史账号-仅改姓名");
+    } finally {
+      await pool
+        .query("DELETE FROM iam.users WHERE username=$1::citext", [历史用户名])
+        .catch(() => {});
+      await pool.end();
+    }
+  });
+
+  it("修改当前登录账号用户名后返回重新登录标识并让旧会话失效", async () => {
+    const app = 创建应用({ env: 测试环境变量 });
+    const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });
+    const 批次 = `self_username_${Date.now()}`;
+    const 旧用户名 = `${批次}_old`;
+    const 新用户名 = `${批次}_new`;
+    const 密码 = "LrCRM@2026!";
+
+    try {
+      await request(app)
+        .post("/api/v2/users")
+        .send({
+          id: 批次,
+          username: 旧用户名,
+          name: `${批次}-临时超管`,
+          role: "superadmin",
+          password: 密码,
+          status: "active",
+        })
+        .expect(200);
+
+      const 会话 = request.agent(app);
+      await 会话
+        .post("/api/v2/auth/login")
+        .send({ username: 旧用户名, password: 密码 })
+        .expect(200);
+
+      const 修改 = await 会话
+        .put(`/api/v2/users/${encodeURIComponent(批次)}`)
+        .send({ username: 新用户名 })
+        .expect(200);
+      expect(修改.body.data.username).toBe(新用户名);
+      expect(修改.body.data.requiresRelogin).toBe(true);
+
+      await 会话.get("/api/auth/me").expect(401);
+      const 新登录 = await request(app)
+        .post("/api/v2/auth/login")
+        .send({ username: 新用户名, password: 密码 })
+        .expect(200);
+      expect(新登录.body.user.username).toBe(新用户名);
+    } finally {
+      await pool
+        .query(
+          "DELETE FROM audit.audit_logs WHERE target_id IN (SELECT id::text FROM iam.users WHERE v2_source_id=$1)",
+          [批次],
+        )
+        .catch(() => {});
+      await pool
+        .query(
+          "DELETE FROM iam.password_credentials WHERE user_id IN (SELECT id FROM iam.users WHERE v2_source_id=$1)",
+          [批次],
+        )
+        .catch(() => {});
+      await pool
+        .query(
+          "DELETE FROM iam.user_roles WHERE user_id IN (SELECT id FROM iam.users WHERE v2_source_id=$1)",
+          [批次],
+        )
+        .catch(() => {});
+      await pool.query("DELETE FROM iam.users WHERE v2_source_id=$1", [批次]).catch(() => {});
+      await pool.end();
+    }
+  });
+
   it("账号创建、列表、详情和登录响应不得回显密码字段", async () => {
     const app = 创建应用({ env: 测试环境变量 });
     const 批次 = `account_secret_${Date.now()}`;
@@ -866,6 +1117,48 @@ describe("V2真实页面兼容接口", () => {
     expect(Array.isArray(地市.body.data)).toBe(true);
   });
 
+  it("渠道商模板保持V2的32列并解析主要行业", async () => {
+    const app = 创建应用({ env: 测试环境变量 });
+    const 模板响应 = await request(app)
+      .get("/api/v2/import/partners/template")
+      .buffer(true)
+      .parse((响应, 回调) => {
+        const 分片: Buffer[] = [];
+        响应.on("data", (内容: Buffer) => 分片.push(Buffer.from(内容)));
+        响应.on("end", () => 回调(null, Buffer.concat(分片)));
+      })
+      .expect(200);
+    const 模板工作簿 = XLSX.read(模板响应.body as Buffer, { type: "buffer" });
+    const 模板工作表 = 模板工作簿.Sheets[模板工作簿.SheetNames[0] || ""];
+    if (!模板工作表) throw new Error("渠道商导入模板缺少首个工作表。");
+    const 模板行 = XLSX.utils.sheet_to_json<unknown[]>(模板工作表, {
+      header: 1,
+      defval: "",
+      raw: false,
+    });
+    const 表头 = (模板行[0] || []).map(String);
+    expect(表头).toHaveLength(32);
+    expect(表头[4]).toBe("大区");
+    expect(表头[24]).toBe("主要行业");
+    expect(模板工作表["!autofilter"]).toEqual({ ref: "A1:AF2" });
+    expect(模板工作簿.SheetNames).toContain("填写说明");
+
+    const 导入文件 = 生成Excel([
+      ["渠道商名称*", "所在区域*", "所在城市*", "主要行业", "主要客户或行业"],
+      ["模板列验收渠道商", "山东区", "济南市", "制造业", "医疗、教育"],
+    ]);
+    const 预览 = await request(app)
+      .post("/api/v2/import/partners/preview")
+      .attach("file", 导入文件, {
+        filename: "渠道商导入模板.xlsx",
+        contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      })
+      .expect(200);
+    expect(预览.body.errorCount).toBe(0);
+    expect(预览.body.preview[0]?.data.mainIndustry).toBe("制造业");
+    expect(预览.body.preview[0]?.data.customerIndustries).toBe("医疗、教育");
+  });
+
   it("V2导入导出真实解析Excel并写入PostgreSQL，兼容裸/api/import路径", async () => {
     const app = 创建应用({ env: 测试环境变量 });
     const { 渠道商名称, 员工姓名 } = await 读取可导入负责人(app);
@@ -932,6 +1225,64 @@ describe("V2真实页面兼容接口", () => {
       targetId: 首次行.targetId,
     });
     expect(首次任务.body.task.rows[0].changes.length).toBeGreaterThan(0);
+
+    const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });
+    try {
+      const 导入审批 = await pool.query<{
+        registration_status: string;
+        approval_id: string;
+        approval_status: string;
+        event_code: string;
+        event_type: string;
+      }>(
+        `
+        SELECT r.status_code AS registration_status, a.id::text AS approval_id,
+          a.status_code AS approval_status, e.event_code, outbox.event_type
+        FROM crm.registrations r
+        JOIN ops.approvals a ON a.target_id = r.id AND a.target_type = 'registration'
+        JOIN ops.approval_events e ON e.approval_id = a.id AND e.event_code = 'submit'
+        JOIN ops.outbox_events outbox ON outbox.aggregate_id = r.id
+          AND outbox.payload_json->>'approvalId' = a.id::text
+        WHERE r.id = $1::uuid
+        ORDER BY a.created_at DESC
+        LIMIT 1
+        `,
+        [首次行.targetId],
+      );
+      expect(导入审批.rows[0]).toMatchObject({
+        registration_status: "pending",
+        approval_status: "pending",
+        event_code: "submit",
+        event_type: "crm.registration.approval.pending",
+      });
+      const 导入审计 = await pool.query<{ message: string; action_code: string }>(
+        `
+        SELECT message, action_code
+        FROM audit.audit_logs
+        WHERE target_type = 'registration'
+          AND extra_json->>'businessTargetId' = $1
+        ORDER BY created_at DESC
+        LIMIT 1
+        `,
+        [首次行.targetId],
+      );
+      expect(导入审计.rows[0]).toMatchObject({
+        action_code: "approval.submitted",
+        message: "批量导入客户报备，已提交审批",
+      });
+
+      await request(app)
+        .put(`/api/v2/pending-approvals/${导入审批.rows[0]?.approval_id}`)
+        .send({ action: "approve", approvedBy: "验收超管" })
+        .expect(200);
+      const 审批后报备 = await pool.query<{ status_code: string }>(
+        "SELECT status_code FROM crm.registrations WHERE id = $1::uuid",
+        [首次行.targetId],
+      );
+      expect(审批后报备.rows[0]?.status_code).toBe("approved");
+    } finally {
+      await pool.end();
+    }
 
     const 重复执行 = await request(app)
       .post("/api/v2/import/registrations/execute")
@@ -1210,7 +1561,7 @@ describe("V2真实页面兼容接口", () => {
     }
   });
 
-  it("超级管理员执行员工导入时保留操作人上下文并成功建档", async () => {
+  it("超级管理员执行新员工导入时进入待审批并保留操作人与留痕", async () => {
     const app = 创建应用({ env: 测试环境变量 });
     const { 渠道商名称 } = await 读取可导入负责人(app);
     const 超级管理员 = await 创建超级管理员会话(app);
@@ -1233,11 +1584,82 @@ describe("V2真实页面兼容接口", () => {
 
     const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });
     try {
-      const 账号 = await pool.query<{ username: string; status_code: string }>(
-        "SELECT username::text AS username, status_code FROM iam.users WHERE lower(username::text)=lower($1) LIMIT 1",
+      const 账号 = await pool.query<{
+        user_id: string;
+        username: string;
+        status_code: string;
+        extra_status: string;
+        member_status: string;
+        approval_id: string;
+        approval_status: string;
+        event_code: string;
+        event_type: string;
+      }>(
+        `
+        SELECT u.id::text AS user_id, u.username::text AS username, u.status_code,
+          u.extra_json->>'status' AS extra_status, pm.status_code AS member_status, a.id::text AS approval_id,
+          a.status_code AS approval_status, e.event_code, outbox.event_type
+        FROM iam.users u
+        JOIN channel.partner_members pm ON pm.user_id = u.id AND pm.archived_at IS NULL
+        JOIN ops.approvals a ON a.target_id = u.id AND a.target_type = 'user'
+        JOIN ops.approval_events e ON e.approval_id = a.id AND e.event_code = 'submit'
+        JOIN ops.outbox_events outbox ON outbox.aggregate_id = a.id
+        WHERE lower(u.username::text)=lower($1)
+        ORDER BY a.created_at DESC
+        LIMIT 1
+        `,
         [登录账号],
       );
-      expect(账号.rows[0]).toMatchObject({ username: 登录账号 });
+      const 审批 = 账号.rows[0];
+      expect(审批).toMatchObject({
+        username: 登录账号,
+        status_code: "disabled",
+        extra_status: "pending",
+        member_status: "disabled",
+        approval_status: "pending",
+        event_code: "submit",
+        event_type: "iam.account.approval.pending",
+      });
+
+      const 审计 = await pool.query<{ message: string }>(
+        `
+        SELECT message
+        FROM audit.audit_logs
+        WHERE target_type = 'channel_member' AND target_id = $1
+        ORDER BY created_at DESC
+        LIMIT 1
+        `,
+        [审批?.user_id || ""],
+      );
+      expect(审计.rows[0]?.message).toContain("渠道成员已新增");
+
+      const 再次导入 = await 超级管理员
+        .post("/api/v2/import/staff/execute")
+        .attach("file", 文件, {
+          filename: "员工合法导入重复执行.xlsx",
+          contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        })
+        .expect(200);
+      expect(再次导入.body.results).toMatchObject({ success: 0, updated: 1, failed: 0 });
+      const 重复留痕 = await pool.query<{ submit_count: string; outbox_count: string }>(
+        `
+        SELECT
+          (SELECT COUNT(*) FROM ops.approval_events WHERE approval_id = $1::uuid AND event_code = 'submit') AS submit_count,
+          (SELECT COUNT(*) FROM ops.outbox_events WHERE aggregate_id = $1::uuid AND event_type = 'iam.account.approval.pending') AS outbox_count
+        `,
+        [审批?.approval_id || ""],
+      );
+      expect(重复留痕.rows[0]).toMatchObject({ submit_count: "1", outbox_count: "1" });
+
+      await 超级管理员
+        .put(`/api/v2/pending-approvals/${审批?.approval_id}`)
+        .send({ action: "approve", approvedBy: "验收超管" })
+        .expect(200);
+      const 通过后 = await pool.query<{ status_code: string }>(
+        "SELECT status_code FROM iam.users WHERE lower(username::text)=lower($1) LIMIT 1",
+        [登录账号],
+      );
+      expect(通过后.rows[0]?.status_code).toBe("active");
     } finally {
       await pool.end();
     }
@@ -1697,6 +2119,81 @@ describe("V2真实页面兼容接口", () => {
         [渠道商编号],
       );
       expect(导入后状态.rows[0]?.status_code).toBe("pending");
+
+      const 新渠道商名称 = `渠道商批量导入审批-${序号}`;
+      const 新渠道商导入文件 = 生成Excel([
+        ["渠道商名称*", "合作级别", "所在区域*", "所在城市*", "联系人", "联系电话"],
+        [
+          新渠道商名称,
+          "gold",
+          区域名称,
+          "深圳市",
+          "批量导入负责人",
+          `139${String(序号).slice(-8)}`,
+        ],
+      ]);
+      const 新渠道商导入 = await request(app)
+        .post("/api/v2/import/partners/execute")
+        .attach("file", 新渠道商导入文件, {
+          filename: "新渠道商批量导入审批.xlsx",
+          contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        })
+        .expect(200);
+      expect(新渠道商导入.body.results).toMatchObject({ success: 1, failed: 0 });
+      expect(新渠道商导入.body.results.rows[0]?.message).toContain("待审批");
+
+      const 新渠道商留痕 = await pool.query<{
+        partner_status: string;
+        approval_id: string;
+        approval_status: string;
+        event_code: string;
+        outbox_event: string;
+      }>(
+        `
+        SELECT partner.status_code AS partner_status, approval.id::text AS approval_id,
+          approval.status_code AS approval_status, event.event_code,
+          outbox.event_type AS outbox_event
+        FROM channel.partners partner
+        JOIN ops.approvals approval ON approval.target_id = partner.id AND approval.target_type = 'partner'
+        JOIN ops.approval_events event ON event.approval_id = approval.id AND event.event_code = 'submit'
+        JOIN ops.outbox_events outbox ON outbox.aggregate_id = approval.id
+        WHERE partner.partner_name = $1
+        ORDER BY approval.created_at DESC
+        LIMIT 1
+        `,
+        [新渠道商名称],
+      );
+      expect(新渠道商留痕.rows[0]).toMatchObject({
+        partner_status: "pending",
+        approval_status: "pending",
+        event_code: "submit",
+        outbox_event: "channel.partner.approval.pending",
+      });
+      const 新渠道商审计 = await pool.query<{ message: string; action_code: string }>(
+        `
+        SELECT message, action_code
+        FROM audit.audit_logs
+        WHERE target_type = 'partner'
+          AND target_name = $1
+        ORDER BY created_at DESC
+        LIMIT 1
+        `,
+        [新渠道商名称],
+      );
+      expect(新渠道商审计.rows[0]).toMatchObject({
+        action_code: "partner.create",
+        message: "批量导入新增渠道商，已提交审批",
+      });
+
+      await request(app)
+        .put(`/api/v2/pending-approvals/${新渠道商留痕.rows[0]?.approval_id}`)
+        .send({ action: "approve", approvedBy: "验收超管" })
+        .expect(200);
+      const 新渠道商通过后 = await pool.query<{ status_code: string }>(
+        "SELECT status_code FROM channel.partners WHERE partner_name = $1",
+        [新渠道商名称],
+      );
+      expect(新渠道商通过后.rows[0]?.status_code).toBe("active");
 
       const 业务创建 = await request(app)
         .post("/api/registrations")

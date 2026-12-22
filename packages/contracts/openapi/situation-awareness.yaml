@@ -1,0 +1,531 @@
+openapi: 3.1.0
+info:
+  title: 联软CRM V3经营态势感知大屏接口契约
+  version: 2026-12-07
+  description: |
+    本契约描述经营态势感知大屏的只读接口。页面和接口同时受
+    V3_SITUATION_AWARENESS_ENABLED 与 VITE_SITUATION_AWARENESS_ENABLED 控制。
+    默认关闭；关闭时旧 /admin/platform-admin 经营总览页面、旧 regional-overview 接口
+    和客户、报备、商机、报价、订单、审批等主业务保持原行为。
+    所有接口使用同源签名 Cookie 会话，只允许 superadmin 和 region_manager；
+    不接受客户端传入区域、渠道、operatorId 或其他自报身份扩大数据范围。
+    大屏只读，不创建、修改、审批、关闭、分派、导出或回写任何业务状态。
+servers:
+  - url: /
+    description: V3 同源服务入口
+security:
+  - V3签名会话: []
+tags:
+  - name: 态势感知
+    description: 当前账号授权范围内的商机、订单、渠道成长、覆盖、趋势、排行和实时业务事件。
+paths:
+  /api/stage9/situation-awareness:
+    get:
+      tags: [态势感知]
+      operationId: 读取态势感知快照
+      summary: 读取当前视野的态势感知快照
+      description: |
+        超级管理员读取全国范围，区域管理员读取本人正式辖区。
+        首切由服务端只读聚合和 30 秒进程内缓存生成快照，不新增业务写接口。
+        接口返回核心指标、省级注册/有效覆盖、区域摘要、近 30 天商机趋势和
+        年度订单排行；金额和比例均由服务端计算。区域维度同时返回有效商机
+        数量、金额、累计成交和本年度确认订单金额。商机、累计成交均与工作台
+        对应业务列表使用相同有效状态、软删除和账号数据范围。
+      responses:
+        "200":
+          description: 当前视野的态势感知快照
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/态势快照成功响应" }
+        "401": { $ref: "#/components/responses/未登录" }
+        "403": { $ref: "#/components/responses/无权访问" }
+        "503": { $ref: "#/components/responses/服务不可用" }
+  /api/stage9/situation-awareness/events:
+    get:
+      tags: [态势感知]
+      operationId: 读取增量业务事件
+      summary: 使用稳定游标读取最新业务事件
+      description: |
+        首次请求返回最近 50 条事件；后续使用 after 游标增量读取。
+        事件只展示对象、区域、渠道、金额、状态和发生时间，不返回联系人、
+        电话、邮箱、地址、附件正文、请求体或密钥。
+      parameters:
+        - name: after
+          in: query
+          required: false
+          description: 由 occurredAt 和稳定事件 UUID 组成的游标。
+          schema: { type: string, maxLength: 120 }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        "200":
+          description: 增量事件列表
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/事件成功响应" }
+        "400": { $ref: "#/components/responses/请求不合法" }
+        "401": { $ref: "#/components/responses/未登录" }
+        "403": { $ref: "#/components/responses/无权访问" }
+  /api/stage9/situation-awareness/drilldown:
+    get:
+      tags: [态势感知]
+      operationId: 读取态势感知下钻
+      summary: 读取省份或区域经营详情
+      description: |
+        仅允许 province 和 region 两级；返回只读汇总、区域列表和分页渠道列表。
+        汇总包含默认可见商机数量、商机金额、本年度确认订单金额和三级渠道数量。
+        渠道列表不返回联系人、电话、邮箱等敏感字段；metric 决定渠道业务指标及排序口径，
+        一级渠道优先，同层级按所选指标从高到低排列。
+      parameters:
+        - name: level
+          in: query
+          required: true
+          schema: { type: string, enum: [province, region] }
+        - name: name
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 80 }
+        - name: page
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - name: metric
+          in: query
+          required: false
+          description: 地图口径；下钻渠道按该口径展示指标并排序。
+          schema:
+            type: string
+            enum:
+              [
+                effective,
+                registered,
+                opportunityCount,
+                opportunityAmount,
+                annualConfirmedOrderAmount,
+              ]
+            default: effective
+      responses:
+        "200":
+          description: 省份或区域下钻结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/下钻成功响应" }
+        "400": { $ref: "#/components/responses/请求不合法" }
+        "401": { $ref: "#/components/responses/未登录" }
+        "403": { $ref: "#/components/responses/无权访问" }
+components:
+  securitySchemes:
+    V3签名会话:
+      type: apiKey
+      in: cookie
+      name: lianruan_crm_v3_session
+  responses:
+    未登录:
+      description: 未登录或会话失效
+    无权访问:
+      description: 渠道账号或超出当前账号数据范围
+    请求不合法:
+      description: 游标、分页、下钻层级或对象名称不合法
+    服务不可用:
+      description: 只读聚合暂不可用
+  schemas:
+    态势范围:
+      type: object
+      required: [type, name, provinceCount, regionCount]
+      properties:
+        type: { type: string, enum: [national, region] }
+        name: { type: string }
+        provinceCount: { type: integer, minimum: 0, maximum: 34 }
+        regionCount: { type: integer, minimum: 0 }
+    总部信息:
+      type: object
+      required: [name, province, city]
+      properties:
+        name: { type: string }
+        province: { type: string }
+        city: { type: string }
+    网络渠道节点:
+      type: object
+      required:
+        [
+          id,
+          name,
+          level,
+          province,
+          city,
+          region,
+          status,
+          statusName,
+          parentId,
+          parentName,
+          childCount,
+          opportunityCount,
+          opportunityAmount,
+          annualConfirmedOrderAmount,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        level:
+          type: string
+          enum: [primary, secondary, unclassified]
+          description: 未分级渠道不生成渠道层级航线，但计入渠道总量。
+        province: { type: string }
+        city: { type: string }
+        region: { type: string }
+        status: { type: string }
+        statusName: { type: string }
+        parentId: { type: string }
+        parentName: { type: string }
+        childCount: { type: integer, minimum: 0 }
+        opportunityCount:
+          type: integer
+          minimum: 0
+          description: 该渠道默认可见商机数。
+        opportunityAmount:
+          type: number
+          minimum: 0
+          description: 该渠道默认可见商机金额。
+        annualConfirmedOrderAmount:
+          type: number
+          minimum: 0
+          description: 该渠道本年度确认订单金额。
+    态势指标:
+      type: object
+      required:
+        - annualTargetCompletionRate
+        - targetCoverageRate
+        - opportunityCount
+        - opportunityAmount
+        - confirmedOrderAmount
+        - confirmedOrderCount
+        - annualConfirmedOrderAmount
+        - monthConfirmedOrderAmount
+        - activeOpportunityCount
+        - activeOpportunityAmount
+        - activePartnerCount
+        - partnerCount
+        - todayNewOpportunityCount
+        - todayNewOrderCount
+      properties:
+        annualTargetCompletionRate:
+          type: [number, "null"]
+          description: 0 至 1 的比例；没有目标时为 null，不伪造 0%。
+        targetCoverageRate: { type: number, minimum: 0, maximum: 1 }
+        opportunityCount:
+          type: integer
+          minimum: 0
+          description: 排除已取消、已驳回、已归档及软删除后的默认可见商机数。
+        opportunityAmount: { type: number, minimum: 0 }
+        confirmedOrderAmount:
+          type: number
+          minimum: 0
+          description: 全部历史中已确认、处理中、已发货和已完成订单的累计成交金额。
+        confirmedOrderCount: { type: integer, minimum: 0 }
+        annualConfirmedOrderAmount:
+          type: number
+          minimum: 0
+          description: 本年度首次进入确认及之后状态的订单金额，独立于累计成交。
+        monthConfirmedOrderAmount:
+          type: number
+          minimum: 0
+          description: 兼容字段，保持原本月确认订单金额语义。
+        activeOpportunityCount:
+          type: integer
+          minimum: 0
+          description: 兼容字段，进行中商机数。
+        activeOpportunityAmount:
+          type: number
+          minimum: 0
+          description: 兼容字段，进行中商机金额。
+        activePartnerCount: { type: integer, minimum: 0 }
+        partnerCount: { type: integer, minimum: 0 }
+        todayNewOpportunityCount: { type: integer, minimum: 0 }
+        todayNewOrderCount: { type: integer, minimum: 0 }
+    未归属渠道:
+      type: object
+      required: [id, name, code, region, city, reason]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        code: { type: string }
+        region: { type: string }
+        city: { type: string }
+        reason: { type: string }
+    未归属对账摘要:
+      type: object
+      required:
+        - unassignedChannelCount
+        - unassignedOpportunityCount
+        - unassignedOpportunityAmount
+        - unassignedAnnualConfirmedOrderAmount
+        - unassignedChannels
+      properties:
+        unassignedChannelCount: { type: integer, minimum: 0 }
+        unassignedOpportunityCount: { type: integer, minimum: 0 }
+        unassignedOpportunityAmount: { type: number, minimum: 0 }
+        unassignedAnnualConfirmedOrderAmount: { type: number, minimum: 0 }
+        unassignedChannels:
+          type: array
+          items: { $ref: "#/components/schemas/未归属渠道" }
+    覆盖省份:
+      type: object
+      required:
+        [
+          name,
+          shortName,
+          registered,
+          effective,
+          channelCount,
+          activeChannelCount,
+          opportunityCount,
+          opportunityAmount,
+          annualConfirmedOrderAmount,
+        ]
+      properties:
+        name: { type: string }
+        shortName: { type: string }
+        registered: { type: boolean }
+        effective: { type: boolean }
+        channelCount: { type: integer, minimum: 0 }
+        activeChannelCount: { type: integer, minimum: 0 }
+        opportunityCount: { type: integer, minimum: 0 }
+        opportunityAmount: { type: number, minimum: 0 }
+        annualConfirmedOrderAmount:
+          type: number
+          minimum: 0
+          description: 本年度首次进入确认及之后状态的订单金额。
+    趋势点:
+      type: object
+      required:
+        [
+          date,
+          confirmedOrderAmount,
+          opportunityAmount,
+          leadCount,
+          registrationCount,
+          opportunityCount,
+        ]
+      properties:
+        date: { type: string, format: date }
+        confirmedOrderAmount: { type: number, minimum: 0 }
+        opportunityAmount: { type: number, minimum: 0 }
+        leadCount: { type: integer, minimum: 0 }
+        registrationCount: { type: integer, minimum: 0 }
+        opportunityCount: { type: integer, minimum: 0 }
+    排行项:
+      type: object
+      required: [rank, partnerId, partnerName, region, annualConfirmedOrderAmount]
+      properties:
+        rank: { type: integer, minimum: 1 }
+        partnerId: { type: string, format: uuid }
+        partnerName: { type: string }
+        region: { type: string }
+        annualConfirmedOrderAmount: { type: number, minimum: 0 }
+    区域摘要:
+      type: object
+      required:
+        [
+          name,
+          bigRegion,
+          provinces,
+          channelCount,
+          activeChannelCount,
+          opportunityCount,
+          opportunityAmount,
+          annualConfirmedOrderAmount,
+          stages,
+        ]
+      properties:
+        name: { type: string }
+        bigRegion: { type: string }
+        provinces:
+          type: array
+          items: { type: string }
+        channelCount: { type: integer, minimum: 0 }
+        activeChannelCount: { type: integer, minimum: 0 }
+        opportunityCount: { type: integer, minimum: 0 }
+        opportunityAmount: { type: number, minimum: 0 }
+        annualConfirmedOrderAmount: { type: number, minimum: 0 }
+        stages:
+          type: object
+          additionalProperties: { type: integer, minimum: 0 }
+    下钻摘要:
+      type: object
+      required:
+        - channelCount
+        - activeChannelCount
+        - registered
+        - effective
+        - opportunityCount
+        - opportunityAmount
+        - annualConfirmedOrderAmount
+        - primaryChannelCount
+        - secondaryChannelCount
+        - unclassifiedChannelCount
+      properties:
+        channelCount: { type: integer, minimum: 0 }
+        activeChannelCount: { type: integer, minimum: 0 }
+        registered: { type: boolean }
+        effective: { type: boolean }
+        opportunityCount: { type: integer, minimum: 0 }
+        opportunityAmount: { type: number, minimum: 0 }
+        annualConfirmedOrderAmount: { type: number, minimum: 0 }
+        primaryChannelCount: { type: integer, minimum: 0 }
+        secondaryChannelCount: { type: integer, minimum: 0 }
+        unclassifiedChannelCount:
+          type: integer
+          minimum: 0
+          description: 未分级渠道不进入一级或二级数量，但已包含在 channelCount。
+    态势快照:
+      type: object
+      required:
+        [
+          scope,
+          headquarters,
+          generatedAt,
+          dataAsOf,
+          metrics,
+          coverage,
+          reconciliation,
+          regions,
+          stages,
+          trend,
+          ranking,
+        ]
+      properties:
+        scope: { $ref: "#/components/schemas/态势范围" }
+        headquarters: { $ref: "#/components/schemas/总部信息" }
+        generatedAt: { type: string, format: date-time }
+        dataAsOf: { type: string, format: date-time }
+        metrics: { $ref: "#/components/schemas/态势指标" }
+        coverage:
+          type: object
+          required: [provinces, unassignedChannelCount]
+          description: 省份覆盖按渠道商所属区域归属业绩，渠道城市用于地图展示映射。
+          properties:
+            provinces:
+              type: array
+              items: { $ref: "#/components/schemas/覆盖省份" }
+            unassignedChannelCount:
+              type: integer
+              minimum: 0
+              description: 缺少区域、城市或无法按明确规则归省的渠道数，不计入省份地图。
+        reconciliation: { $ref: "#/components/schemas/未归属对账摘要" }
+        regions:
+          type: array
+          items: { $ref: "#/components/schemas/区域摘要" }
+        stages:
+          type: array
+          items:
+            type: object
+            required: [code, name, count]
+            properties:
+              code: { type: string }
+              name: { type: string }
+              count: { type: integer, minimum: 0 }
+        trend:
+          type: array
+          maxItems: 30
+          items: { $ref: "#/components/schemas/趋势点" }
+        ranking:
+          type: array
+          maxItems: 10
+          items: { $ref: "#/components/schemas/排行项" }
+    实时事件:
+      type: object
+      required:
+        [
+          eventId,
+          eventType,
+          objectType,
+          objectId,
+          objectNo,
+          objectName,
+          region,
+          partnerName,
+          amount,
+          status,
+          occurredAt,
+        ]
+      properties:
+        eventId: { type: string, format: uuid }
+        eventType:
+          type: string
+          enum:
+            - lead.created
+            - registration.status_changed
+            - opportunity.stage_changed
+            - quote.status_changed
+            - order.status_changed
+        objectType: { type: string }
+        objectId: { type: string }
+        objectNo: { type: string }
+        objectName: { type: string }
+        region: { type: string }
+        partnerName: { type: string }
+        amount: { type: [number, "null"] }
+        status: { type: string }
+        occurredAt: { type: string, format: date-time }
+    事件结果:
+      type: object
+      required: [items, nextCursor, hasMore, dataAsOf]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/实时事件" }
+        nextCursor: { type: [string, "null"] }
+        hasMore: { type: boolean }
+        dataAsOf: { type: string, format: date-time }
+    态势快照成功响应:
+      type: object
+      required: [success, data]
+      properties:
+        success: { const: true }
+        data: { $ref: "#/components/schemas/态势快照" }
+    事件成功响应:
+      type: object
+      required: [success, data]
+      properties:
+        success: { const: true }
+        data: { $ref: "#/components/schemas/事件结果" }
+    下钻成功响应:
+      type: object
+      required: [success, data]
+      properties:
+        success: { const: true }
+        data:
+          type: object
+          required: [level, name, metric, summary, regions, partners, network]
+          properties:
+            level: { type: string, enum: [province, region] }
+            name: { type: string }
+            metric:
+              type: string
+              enum:
+                [
+                  effective,
+                  registered,
+                  opportunityCount,
+                  opportunityAmount,
+                  annualConfirmedOrderAmount,
+                ]
+            summary: { $ref: "#/components/schemas/下钻摘要" }
+            regions:
+              type: array
+              items: { $ref: "#/components/schemas/区域摘要" }
+            partners: { type: object }
+            network:
+              type: object
+              required: [headquarters, nodes]
+              properties:
+                headquarters: { $ref: "#/components/schemas/总部信息" }
+                nodes:
+                  type: array
+                  items: { $ref: "#/components/schemas/网络渠道节点" }

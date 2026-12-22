@@ -6,6 +6,7 @@
  */
 
 import { 响应表示业务会话失效 } from "./auth-client.js";
+import { 清空阶段9列表缓存 } from "./business-client.js";
 
 export type 业务导入类型 = "registrations" | "opportunities" | "partners" | "staff";
 export type 业务导出类型 = 业务导入类型 | "orders";
@@ -139,6 +140,7 @@ async function 上传文件<T>(
   if (!内容?.success) {
     throw new Error(读取错误提示(内容?.error, "导入请求失败，请稍后重试。"));
   }
+  清空阶段9列表缓存();
   return { 内容, 状态码: 响应.status };
 }
 

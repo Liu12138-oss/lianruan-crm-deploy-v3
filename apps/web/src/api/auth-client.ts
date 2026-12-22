@@ -66,6 +66,7 @@ export async function 登录(参数: { username: string; password: string }): Pr
   if (!响应.ok || !内容.success || !内容.data) {
     throw new Error(内容.error?.message || "登录失败，请稍后重试。");
   }
+  清理登录未读提醒标记();
   return 应用认证结果(内容.data);
 }
 
@@ -101,6 +102,7 @@ export async function 单点登录(参数: {
   if (!响应.ok || !内容.success || !内容.data) {
     throw new Error(内容.error?.message || "单点登录失败，请重新进入。");
   }
+  清理登录未读提醒标记();
   return 应用认证结果(内容.data);
 }
 
@@ -259,8 +261,19 @@ function 写入页面会话键(key: string, value: string): void {
   window.localStorage.setItem(key, value);
 }
 
+function 清理登录未读提醒标记(): void {
+  if (typeof window === "undefined") return;
+  for (const 键 of [
+    "lianruan_notification_login_prompted_admin",
+    "lianruan_notification_login_prompted_partner",
+  ]) {
+    window.localStorage.removeItem(键);
+  }
+}
+
 export function 清理业务页面会话(): void {
   if (typeof window === "undefined") return;
+  清理登录未读提醒标记();
   for (const key of [
     "admin_auth_token",
     "admin_user_info",

@@ -12,6 +12,8 @@ export const M1事件代码集合 = [
   "crm.registration.approved",
   "crm.registration.rejected",
   "crm.registration.approval.pending",
+  "crm.lead.claim.pending",
+  "crm.lead.claim.processed",
   "iam.account.approval.pending",
   "channel.partner.approval.pending",
   "task.failed.excessive",

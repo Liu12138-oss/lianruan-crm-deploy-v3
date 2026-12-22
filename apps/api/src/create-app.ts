@@ -12,6 +12,10 @@ import { type 业务数据服务, 创建业务数据服务 } from "./business-st
 import type { 依赖检查器 } from "./dependencies.js";
 import { 创建依赖检查器 } from "./dependencies.js";
 import { 创建健康路由 } from "./health-routes.js";
+import { 创建内部Crm同步路由 } from "./internal-crm-sync-routes.js";
+import type { 内部Crm同步管理服务 } from "./internal-crm-sync-service.js";
+import { 创建线索路由 } from "./lead-routes.js";
+import { 创建线索数据服务, type 线索数据服务 } from "./lead-store.js";
 import {
   创建日志器,
   创建认证流程日志器,
@@ -19,6 +23,7 @@ import {
   type 认证流程日志器,
   记录请求完成,
 } from "./logger.js";
+import { type MCP审计摘要服务, 创建MCP管理路由 } from "./mcp-admin-routes.js";
 import { 创建Mcp路由 } from "./mcp-routes.js";
 import { 创建消息平台路由 } from "./message-platform-routes.js";
 import type { 消息平台数据服务 } from "./message-platform-store.js";
@@ -40,7 +45,11 @@ import {
   创建会话账号状态服务,
   创建停用账号会话防护,
 } from "./session-account-guard.js";
+import { 创建态势感知服务, type 态势感知服务 } from "./situation-awareness.js";
+import { 创建态势感知路由 } from "./situation-awareness-routes.js";
 import { 创建V2兼容路由, 创建V2导入导出兼容路由 } from "./v2-compat-routes.js";
+import { 创建Webhook路由 } from "./webhook-routes.js";
+import type { Webhook管理服务 } from "./webhook-store.js";
 
 export interface 创建应用参数 {
   config?: 应用配置;
@@ -57,6 +66,11 @@ export interface 创建应用参数 {
   sessionAccountStatusService?: 会话账号状态服务;
   quoteProfitService?: 收益数据服务;
   businessService?: 业务数据服务;
+  leadService?: 线索数据服务;
+  webhookService?: Webhook管理服务;
+  mcpAdminService?: MCP审计摘要服务;
+  internalCrmSyncService?: 内部Crm同步管理服务;
+  situationService?: 态势感知服务;
 }
 
 export function 创建应用(参数: 创建应用参数 = {}) {
@@ -149,6 +163,26 @@ export function 创建应用(参数: 创建应用参数 = {}) {
           customerDuplicateBlockEnabled: config.business.customerDuplicateBlockEnabled,
         })
       : 创建业务数据服务({}));
+  const 线索数据服务 =
+    参数.leadService ||
+    创建线索数据服务({
+      ...(config.database.url ? { databaseUrl: config.database.url } : {}),
+      businessService: 业务数据服务,
+    });
+  const 情况感知启用 = runtimeEnv.V3_SITUATION_AWARENESS_ENABLED === "true";
+  if (情况感知启用 && !config.database.url) {
+    throw new 应用错误(
+      "V3_SITUATION_DATABASE_REQUIRED",
+      "启用态势感知时必须配置 DATABASE_URL。",
+      500,
+    );
+  }
+  const 情况感知服务 = 情况感知启用
+    ? 参数.situationService ||
+      (config.database.url
+        ? 创建态势感知服务({ databaseUrl: config.database.url, businessService: 业务数据服务 })
+        : undefined)
+    : undefined;
   const mcpPublicKeyFile = runtimeEnv.V3_MCP_API_PUBLIC_KEY_FILE?.trim();
   const mcpApiEnabled = runtimeEnv.V3_MCP_API_ENABLED === "true";
   if (mcpApiEnabled && !mcpPublicKeyFile) {
@@ -163,6 +197,24 @@ export function 创建应用(参数: 创建应用参数 = {}) {
           auditRequired: runtimeEnv.V3_MCP_AUDIT_REQUIRED !== "false",
         })
       : null;
+  const mcpAdminRoutes = 创建MCP管理路由({
+    build,
+    sessionSecret: config.session.secret,
+    ...(config.database.url ? { databaseUrl: config.database.url } : {}),
+    ...(参数.env ? { env: 参数.env } : {}),
+    ...(参数.mcpAdminService ? { service: 参数.mcpAdminService } : {}),
+  });
+  const 内部Crm同步路由 = 创建内部Crm同步路由({
+    build,
+    sessionSecret: config.session.secret,
+    ...(config.database.url ? { databaseUrl: config.database.url } : {}),
+    corsOrigin: config.api.corsOrigin,
+    env: runtimeEnv,
+    ...(config.internalCrm.credentialEncryptionKey
+      ? { credentialEncryptionKey: config.internalCrm.credentialEncryptionKey }
+      : {}),
+    ...(参数.internalCrmSyncService ? { service: 参数.internalCrmSyncService } : {}),
+  });
   if (停用账号会话防护已启用 && !会话账号状态服务)
     throw new 应用错误(
       "V3_AUTH_ACCOUNT_CHECK_UNAVAILABLE",
@@ -171,8 +223,12 @@ export function 创建应用(参数: 创建应用参数 = {}) {
     );
   app.locals.关闭资源 = async () => {
     await mcpRoutes?.close();
+    await mcpAdminRoutes.close();
     await 会话账号状态服务?.关闭?.();
     await 收益数据服务?.关闭?.();
+    await 线索数据服务.关闭?.();
+    await 情况感知服务?.close();
+    await 内部Crm同步路由.关闭();
   };
   if (mcpRoutes) app.use("/internal/mcp", mcpRoutes.router);
   app.use(
@@ -220,6 +276,17 @@ export function 创建应用(参数: 创建应用参数 = {}) {
       ...(收益数据服务 ? { service: 收益数据服务 } : {}),
     }),
   );
+  if (情况感知服务) {
+    app.use(
+      "/api",
+      创建态势感知路由({
+        build,
+        sessionSecret: config.session.secret,
+        service: 情况感知服务,
+        ...(参数.env ? { env: 参数.env } : {}),
+      }),
+    );
+  }
   app.use(
     "/api",
     创建业务路由({
@@ -228,6 +295,15 @@ export function 创建应用(参数: 创建应用参数 = {}) {
       service: 业务数据服务,
       ...(参数.env ? { env: 参数.env } : {}),
       logger,
+    }),
+  );
+  app.use(
+    "/api",
+    创建线索路由({
+      build,
+      service: 线索数据服务,
+      sessionSecret: config.session.secret,
+      ...(参数.env ? { env: 参数.env } : {}),
     }),
   );
   app.use(
@@ -298,6 +374,24 @@ export function 创建应用(参数: 创建应用参数 = {}) {
       ...(参数.messageRuleService ? { service: 参数.messageRuleService } : {}),
     }),
   );
+  app.use(
+    "/api/integrations/webhooks",
+    创建Webhook路由({
+      build,
+      sessionSecret: config.session.secret,
+      ...(config.database.url ? { databaseUrl: config.database.url } : {}),
+      ...(config.webhook.targetSecretEncryptionKey
+        ? { encryptionKey: config.webhook.targetSecretEncryptionKey }
+        : {}),
+      corsOrigin: config.api.corsOrigin,
+      workerEnabled: config.webhook.enabled,
+      allowedCidrs: config.webhook.allowedCidrs,
+      ...(参数.env ? { env: 参数.env } : {}),
+      ...(参数.webhookService ? { service: 参数.webhookService } : {}),
+    }),
+  );
+  app.use("/api/integrations/mcp", mcpAdminRoutes.router);
+  app.use("/api/integrations/internal-crm", 内部Crm同步路由.router);
   app.use("/health", 创建健康路由({ dependencyChecker, build }));
 
   app.use((req, _res, next) => {

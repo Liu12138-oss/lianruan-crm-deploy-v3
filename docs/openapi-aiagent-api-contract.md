@@ -1,5 +1,8 @@
 # 联软 CRM 对接 AI-agent 标准 API 契约
 
+> **商机对接提示（2026-11-11）**
+> 商机接口、分页参数和响应结构请以 `docs/opportunity-openapi-readonly-integration.md` 与 `docs/openapi/opportunity-openapi-readonly-v1.yaml` 为准。本文中的商机旧示例（包括 `pageNo`、旧成功响应外壳和商机字段清单）不再代表当前实现；其他资源的条款仅作为历史参考。
+
 > 版本：V1.2  
 > 日期：2026-06-16  
 > 适用范围：AI-agent 标准查询、只读统计与 Markdown 分析取数接口  

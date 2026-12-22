@@ -29,7 +29,8 @@ describe("客户生命周期质保与业务概况增强", () => {
   it("客户跟进页的关联商机使用中文阶段名，不直接展示后端状态码", async () => {
     const 跟进页 = await 读取("src/features/customer/CustomerFollowupPage.vue");
 
-    expect(跟进页).toContain("商机阶段文案(映射商机阶段");
+    expect(跟进页).toContain("商机阶段展示文案(");
+    expect(跟进页).toContain("映射商机阶段(字段(商机");
     expect(跟进页).toContain("{{ 商机阶段名称(商机) }}");
     expect(跟进页).not.toContain("{{ 商机.状态名称 }}");
   });

@@ -7,6 +7,7 @@ import {
 import { createRemoteJWKSet, type JWTPayload, jwtVerify } from "jose";
 
 import type { McpConfig } from "../config.js";
+import { 加载MCP身份映射, 查询身份映射 } from "./identity-map.js";
 import type { McpPrincipal } from "./principal.js";
 
 export function 创建OAuth令牌校验器(config: McpConfig): OAuthTokenVerifier | null {
@@ -14,7 +15,9 @@ export function 创建OAuth令牌校验器(config: McpConfig): OAuthTokenVerifie
   const audience = config.oauthAudience;
   const jwksUrl = config.oauthJwksUrl;
   if (!issuer || !audience || !jwksUrl) return null;
+  if (!config.identityMapFile) return null;
   const jwks = createRemoteJWKSet(new URL(jwksUrl));
+  const identityMap = 加载MCP身份映射(config.identityMapFile, issuer);
   return {
     async verifyAccessToken(token: string): Promise<AuthInfo> {
       let payload: JWTPayload;
@@ -35,11 +38,10 @@ export function 创建OAuth令牌校验器(config: McpConfig): OAuthTokenVerifie
       }
       const sub = 读取文本声明(payload.sub);
       if (!sub) throw new OAuthError(OAuthErrorCode.InvalidToken, "MCP访问令牌缺少用户主体。");
-      const username =
-        读取文本声明(payload.preferred_username) ||
-        读取文本声明(payload.username) ||
-        读取文本声明(payload.email) ||
-        sub;
+      const binding = 查询身份映射(identityMap, issuer, sub);
+      if (!binding) {
+        throw new OAuthError(OAuthErrorCode.InvalidToken, "MCP访问令牌主体未绑定V3用户。");
+      }
       const clientId = 读取文本声明(payload.client_id) || 读取文本声明(payload.azp) || "mcp-client";
       const scopes = 读取范围声明(payload.scope, payload.scp);
       return {
@@ -48,7 +50,13 @@ export function 创建OAuth令牌校验器(config: McpConfig): OAuthTokenVerifie
         scopes,
         ...(typeof payload.exp === "number" ? { expiresAt: payload.exp } : {}),
         ...(config.oauthResource ? { resource: new URL(config.oauthResource) } : {}),
-        extra: { userId: sub, username },
+        extra: {
+          userId: binding.userId,
+          username: binding.userId,
+          issuer,
+          subject: sub,
+          identityMapped: true,
+        },
       };
     },
   };

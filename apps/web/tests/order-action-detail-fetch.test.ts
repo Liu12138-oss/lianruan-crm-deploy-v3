@@ -16,6 +16,8 @@ describe("订单处理页详情读取", () => {
 
     expect(页面).toContain('查询阶段9详情("orders", 订单编号.value)');
     expect(页面).not.toContain('查询阶段9列表("orders", { page: 1, pageSize: 200 })');
+    expect(页面).toContain("指定审批区管");
+    expect(页面).toContain('字段(订单, "assignedRegionManagerName")');
     expect(客户端).toContain("export async function 查询阶段9详情");
     expect(客户端).toContain("`/api/stage9/${模块}/${encodeURIComponent(编号)}`");
   });
