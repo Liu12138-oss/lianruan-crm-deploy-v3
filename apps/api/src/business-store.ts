@@ -903,6 +903,9 @@ class 内存业务数据服务 implements 业务数据服务 {
         statusCode: 文本值(记录.状态, 原始.status, 原始.statusCode, "active"),
         extraStatus: 文本值(原始.status, 原始.statusCode),
         cityName: 文本值(原始.city, 原始.cityName),
+        serviceArea: Array.isArray(原始.serviceAreas)
+          ? 文本值(原始.serviceAreas[0])
+          : 文本值(原始.serviceAreas, 原始.serviceArea),
         regionName: 文本值(记录.区域, 原始.region, 原始.regionName),
         bigRegionName: 文本值(原始.bigRegion, 原始.big_region),
         firstVisit: 合作步骤.firstVisit === true,

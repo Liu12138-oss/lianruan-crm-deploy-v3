@@ -121,6 +121,20 @@ describe("快捷筛选组件", () => {
     expect(包装.find(".快捷搜索").exists()).toBe(true);
   });
 
+  it("搜索词计入已选条件并显示在筛选摘要", () => {
+    const 包装 = mount(WarQuickFilter, {
+      props: {
+        组: 测试组,
+        值: { 阶段: "all", 时间: "all", 区域: "全部区域" },
+        搜索词: "星微科技",
+        搜索占位: "搜索名称或编号",
+      },
+    });
+
+    expect(包装.text()).toContain("已选 1 项条件");
+    expect(包装.text()).toContain("搜索星微科技");
+  });
+
   it("列表页签位于快捷筛选头部并可点击切换", async () => {
     const 包装 = mount(WarQuickFilter, {
       props: {

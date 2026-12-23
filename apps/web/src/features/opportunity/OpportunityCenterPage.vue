@@ -61,12 +61,13 @@ import {
   商机阶段文案,
   商机阶段进度,
   type 商机阶段键,
-  是有效商机,
   映射商机阶段,
+  是有效商机,
 } from "../../shared/stages/opportunity-stage.js";
 import { useSessionStore } from "../../stores/session.js";
 import QuoteProfitPanel from "../quote/QuoteProfitPanel.vue";
 import QuoteToOrderDialog from "../quote/QuoteToOrderDialog.vue";
+import { 需要包含非有效商机 } from "./opportunity-list-filter.js";
 import OpportunityFollowupForm from "./OpportunityFollowupForm.vue";
 
 const 路由器 = useRouter();
@@ -465,10 +466,23 @@ function 重置快捷筛选(): void {
 }
 
 const 有效商机总数 = computed(() => 商机列表.value.filter((row) => 是有效商机(row)).length);
+const 当前包含非有效商机 = computed(() =>
+  需要包含非有效商机({
+    显示全部状态: 显示全部状态.value,
+    搜索词: 搜索词.value,
+    快捷商机阶段: 快捷商机阶段.value,
+    选中阶段: 选中阶段.value,
+  }),
+);
+const 快捷筛选说明 = computed(() =>
+  当前包含非有效商机.value
+    ? "当前搜索或筛选包含非有效商机；清空搜索并选择全部阶段后恢复默认有效商机口径。"
+    : "商机阶段与现有七阶段一致；快捷筛选与高级搜索条件同时生效。",
+);
 
 const 过滤后列表 = computed(() => {
   let 列表 = 商机列表.value;
-  if (!显示全部状态.value) {
+  if (!当前包含非有效商机.value) {
     列表 = 列表.filter((row) => 是有效商机(row));
   }
   if (当前标签.value === "重点商机")
@@ -946,7 +960,7 @@ const 指标 = computed<指标项[]>(() => {
       label: "商机总数",
       value: String(列表.length),
       unit: "条",
-      note: 显示全部状态.value
+      note: 当前包含非有效商机.value
         ? `全部状态 ${商机列表.value.length} 条 · 当前筛选 ${列表.length} 条`
         : `有效商机 ${有效商机总数.value} 条 · 当前筛选 ${列表.length} 条`,
     },
@@ -1207,7 +1221,7 @@ async function 提交编辑商机() {
       搜索占位="搜索商机名称、客户、编号、负责人或报价单"
       :组="快捷筛选组"
       :值="快捷筛选值"
-      说明="商机阶段与现有七阶段一致；快捷筛选与高级搜索条件同时生效。"
+      :说明="快捷筛选说明"
       :页签="标签列表"
       :当前页签="当前标签"
       @更新="处理快捷筛选更新"

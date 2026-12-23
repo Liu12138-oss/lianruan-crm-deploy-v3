@@ -30,6 +30,7 @@ const 事件游标 = ref<string | null>(null);
 const 地图模式 = ref<地图模式类型>("effective");
 const 选中省份 = ref("");
 const 下钻 = ref<下钻结果 | null>(null);
+const 下钻级别 = ref<"province" | "region" | null>(null);
 const 展开一级 = ref<string[]>([]);
 const 事件滚动容器 = ref<HTMLElement | null>(null);
 const 事件滚动暂停 = ref(false);
@@ -52,7 +53,7 @@ let 事件滚动定时器 = 0;
 let 排行滚动定时器 = 0;
 let 已卸载 = false;
 
-const 地区标题 = computed(() => 快照.value?.scope.name || "正在读取经营范围");
+const 地区标题 = computed(() => 下钻.value?.name || 快照.value?.scope.name || "正在读取经营范围");
 const 全屏状态 = computed(() => (全屏中.value ? "退出全屏" : "全屏播放"));
 const 覆盖模式 = computed(() => 地图模式.value === "effective" || 地图模式.value === "registered");
 const 地图指标名称 = computed(
@@ -118,7 +119,16 @@ const 地图覆盖省份数 = computed(() => {
 const 地图指标总值 = computed(() =>
   Object.values(地图指标.value).reduce((合计, 值) => 合计 + (值 || 0), 0),
 );
-const 大区经营 = computed(() =>
+interface 大区经营项 {
+  name: string;
+  opportunityCount: number;
+  opportunityAmount: number;
+  annualConfirmedOrderAmount: number;
+  activeChannelCount: number;
+  channelCount: number;
+}
+
+const 大区经营 = computed<大区经营项[]>(() =>
   四大区名称.map((名称) => {
     const 区域列表 = (快照.value?.regions || []).filter((区域) => 区域.bigRegion === 名称);
     return {
@@ -172,6 +182,28 @@ const 未归属大区经营 = computed(() => {
     ? 结果
     : null;
 });
+
+function 大区口径值(区域: 大区经营项): number {
+  if (地图模式.value === "effective") return 区域.activeChannelCount;
+  if (地图模式.value === "registered") return 区域.channelCount;
+  if (地图模式.value === "opportunityCount") return 区域.opportunityCount;
+  if (地图模式.value === "opportunityAmount") return 区域.opportunityAmount;
+  return 区域.annualConfirmedOrderAmount;
+}
+
+function 地图指标单位(): string {
+  if (地图模式.value === "effective" || 地图模式.value === "registered") return " 家";
+  if (地图模式.value === "opportunityCount") return " 条";
+  return "";
+}
+
+function 大区悬浮提示(区域: 大区经营项): string {
+  return `${区域.name}：${地图指标名称.value} ${格式地图指标(大区口径值(区域))}${地图指标单位()}`;
+}
+
+const 未归属大区悬浮提示 = computed(() =>
+  未归属大区经营.value ? 大区悬浮提示(未归属大区经营.value) : "",
+);
 const 存在未归属省份数据 = computed(() => {
   const 对账 = 快照.value?.reconciliation;
   return Boolean(
@@ -383,6 +415,7 @@ async function 刷新事件(首次 = false) {
 
 async function 打开省份(省份名称: string) {
   选中省份.value = 省份名称;
+  下钻级别.value = "province";
   展开一级.value = [];
   下钻加载中.value = true;
   try {
@@ -400,6 +433,8 @@ async function 打开省份(省份名称: string) {
 }
 
 async function 打开区域(区域名称: string) {
+  选中省份.value = "";
+  下钻级别.value = "region";
   展开一级.value = [];
   下钻加载中.value = true;
   try {
@@ -417,6 +452,7 @@ async function 打开区域(区域名称: string) {
 
 function 关闭下钻() {
   下钻.value = null;
+  下钻级别.value = null;
   选中省份.value = "";
   展开一级.value = [];
 }
@@ -779,6 +815,7 @@ function 状态名称(状态: string): string {
                 :key="区域.name"
                 type="button"
                 class="区域矩阵行"
+                :title="大区悬浮提示(区域)"
                 @click="打开区域(区域.name)"
               >
                 <strong>{{ 区域.name }}</strong>
@@ -787,7 +824,7 @@ function 状态名称(状态: string): string {
                 <span>{{ 格式金额(区域.annualConfirmedOrderAmount) }}</span>
                 <span>{{ 区域.activeChannelCount }}/{{ 区域.channelCount }}</span>
               </button>
-              <div v-if="未归属大区经营" class="区域矩阵行 未归属行">
+              <div v-if="未归属大区经营" class="区域矩阵行 未归属行" :title="未归属大区悬浮提示">
                 <strong>{{ 未归属大区经营.name }}</strong>
                 <span>{{ 未归属大区经营.opportunityCount }}</span>
                 <span>{{ 格式金额(未归属大区经营.opportunityAmount) }}</span>
@@ -848,7 +885,10 @@ function 状态名称(状态: string): string {
       <section class="态势抽屉">
         <header>
           <div>
-            <p>经营详情 · 当前口径 {{ 地图指标名称 }}</p>
+            <p>
+              经营详情 · 当前口径 {{ 地图指标名称 }} ·
+              {{ 下钻级别 === "region" ? "渠道所属区域" : "服务区域归省" }}
+            </p>
             <h2>{{ 下钻?.name || "读取中" }}</h2>
           </div>
           <button type="button" class="态势关闭" @click="关闭下钻">关闭</button>
@@ -884,10 +924,17 @@ function 状态名称(状态: string): string {
               </strong>
             </div>
           </div>
-          <p class="抽屉排序提示">优先展示一级渠道，同层级按{{ 地图指标名称 }}从高到低排序。</p>
+          <p class="抽屉排序提示">
+            {{
+              下钻.level === "region"
+                ? "大区下钻按渠道所属区域统计；"
+                : "省级下钻按渠道服务区域优先归省；"
+            }}
+            优先展示一级渠道，同层级按{{ 地图指标名称 }}从高到低排序。
+          </p>
           <template v-if="下钻.level === 'region'">
             <h3>
-              分省渠道 <small>{{ 下钻.summary.channelCount }} 家</small>
+              分省渠道 <small>{{ 下钻.summary.channelCount }} 家 · 服务区域归省</small>
             </h3>
             <div class="分省渠道列表">
               <section v-for="组 in 区域分省渠道" :key="组.province" class="分省渠道组">
@@ -924,7 +971,7 @@ function 状态名称(状态: string): string {
             <span v-if="!区域分省渠道.length" class="态势空">该区域暂无渠道</span>
           </template>
           <template v-else>
-            <h3>区域</h3>
+            <h3>渠道所属区域</h3>
             <div class="区域列表">
               <button
                 v-for="区域 in 下钻.regions"

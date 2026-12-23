@@ -163,6 +163,11 @@ function 创建定时投递器<T>(queue: Queue<T, unknown, string>, 创建载荷
     if (正在投递) return;
     正在投递 = true;
     try {
+      const [等待数量, 活跃数量] = await Promise.all([
+        queue.getWaitingCount(),
+        queue.getActiveCount(),
+      ]);
+      if (等待数量 + 活跃数量 > 0) return;
       await queue.add(任务名称 as never, 创建载荷() as never);
     } finally {
       正在投递 = false;

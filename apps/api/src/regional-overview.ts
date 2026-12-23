@@ -2,6 +2,7 @@ import { 应用错误 } from "@lianruan/shared";
 import type { Pool, QueryResultRow } from "pg";
 
 import type { 业务用户上下文 } from "./business-store.js";
+import { 标准城市省份对照 } from "./city-province-map.js";
 import { 有效商机条件 } from "./opportunity-stage.js";
 
 export type 阶段代码 =
@@ -95,6 +96,7 @@ export interface 区域经营总览快照渠道 {
   statusCode: string;
   extraStatus: string;
   cityName: string;
+  serviceArea: string;
   regionName: string;
   bigRegionName: string;
   firstVisit: boolean;
@@ -119,6 +121,7 @@ interface 渠道查询行 extends QueryResultRow {
   status_code: string;
   extra_status: string;
   city_name: string;
+  service_area: string;
   region_name: string;
   big_region_name: string;
   first_visit: boolean;
@@ -466,6 +469,8 @@ const 城市省份对照: ReadonlyArray<[string, string]> = [
   ["崇左", "广西壮族自治区"],
 ];
 
+const 标准城市键列表 = Object.keys(标准城市省份对照).sort((左, 右) => 右.length - 左.length);
+
 const 省份简称: Readonly<Record<string, string>> = {
   内蒙古自治区: "内蒙古",
   广西壮族自治区: "广西",
@@ -499,6 +504,10 @@ export function 解析城市省份(城市名称: string): string {
   if (!城市) return "";
   const 命中 = 城市省份对照.find(([关键词]) => 城市.startsWith(关键词));
   if (命中) return 命中[1];
+  const 精确命中 = 标准城市省份对照[城市];
+  if (精确命中) return 精确命中;
+  const 前缀键 = 标准城市键列表.find((键) => 键.length >= 2 && 城市.startsWith(键));
+  if (前缀键) return 标准城市省份对照[前缀键] || "";
   const 省级精确 = 标准省份全称.find((省) => 城市 === 省 || 城市 === 读取省份简称(省));
   if (省级精确) return 省级精确;
   const 省级前缀 = 标准省份全称.find(
@@ -507,17 +516,46 @@ export function 解析城市省份(城市名称: string): string {
   return 省级前缀 || "";
 }
 
+/** 服务区域兼容标准地市数组与历史逗号/顿号分隔字符串，取首个有效服务城市。 */
+export function 解析主要服务城市(服务区域: unknown): string {
+  if (Array.isArray(服务区域)) {
+    return 服务区域.map((值) => String(值 ?? "").trim()).find(Boolean) || "";
+  }
+  return (
+    String(服务区域 ?? "")
+      .trim()
+      .split(/[、,，;；|/]+/u)
+      .map((值) => 值.trim())
+      .find(Boolean) || ""
+  );
+}
+
+/** 读取渠道服务区域首个值，兼容 JSON 数组与历史字符串。 */
+export function 服务区域SQL(别名 = "p"): string {
+  return `CASE
+    WHEN jsonb_typeof(${别名}.extra_json->'serviceAreas') = 'array'
+      THEN COALESCE(${别名}.extra_json->'serviceAreas'->>0, '')
+    WHEN jsonb_typeof(${别名}.extra_json->'serviceAreas') = 'string'
+      THEN COALESCE(${别名}.extra_json->>'serviceAreas', '')
+    ELSE ''
+  END`;
+}
+
 /** 返回标准省名；无法确认时返回空串，禁止按近似名称猜测。 */
-export function 确定渠道省份(区域名称: string, 城市名称: string): string {
+export function 确定渠道省份(区域名称: string, 城市名称: string, 服务区域?: unknown): string {
+  const 服务城市 = 解析主要服务城市(服务区域);
+  const 服务省份 = 解析城市省份(服务城市);
+  if (服务省份) return 服务省份;
+
   const 城市省份 = 解析城市省份(城市名称);
   const 规则 = 解析区域省份规则(区域名称);
   // 区域缺失时仍可按真实城市归省；城市也无法确认时保持待核对，不做猜测。
   if (!规则) return 城市省份;
   if (规则.归省方式 === "直接") {
-    // 业绩归属以渠道商区域为准；单省区域的外省城市仅用于地图展示，不再改为待核对。
-    return 规则.省份列表[0] || "";
+    // 服务区域为空时回退所属区域；业绩归属仍由渠道商所属区域决定。
+    return 规则.省份列表[0] || 城市省份;
   }
-  // 多省区域按渠道所在城市展示归属；城市跨区时也按所在城市展示，不再判为未归属。
+  // 多省区域且服务区域为空时，按渠道所在城市兜底归省。
   return 城市省份;
 }
 
@@ -623,7 +661,7 @@ export function 构建区域经营总览(
     const 大区名称 = 渠道.bigRegionName || "";
     const 规则 = 解析区域省份规则(区域名称);
     if (!规则) 未映射区域.add(区域名称);
-    const 省份名称 = 确定渠道省份(区域名称, 渠道.cityName);
+    const 省份名称 = 确定渠道省份(区域名称, 渠道.cityName, 渠道.serviceArea);
     if (!省份名称) 待核对渠道数 += 1;
 
     渠道总数 += 1;
@@ -678,7 +716,7 @@ export function 构建区域经营总览(
       if (渠道[阶段.代码]) 省份.阶段[阶段.代码] += 1;
     }
 
-    const 城市名称 = 渠道.cityName.trim();
+    const 城市名称 = (解析主要服务城市(渠道.serviceArea) || 渠道.cityName).trim();
     if (城市名称) {
       const 城市键 = `${省份名称}|${城市名称}`;
       const 城市项 =
@@ -806,9 +844,9 @@ export async function 读取PostgreSQL区域经营总览(
       COALESCE(
         NULLIF(p.city_name, ''),
         NULLIF(p.extra_json->>'city', ''),
-        NULLIF(p.extra_json->'serviceAreas'->>0, ''),
         ''
       ) AS city_name,
+      COALESCE(NULLIF(${服务区域SQL("p")}, ''), '') AS service_area,
       COALESCE(NULLIF(reg.region_name, ''), NULLIF(p.extra_json->>'region', ''), '') AS region_name,
       COALESCE(
         CASE WHEN reg.region_level = 'big_region' THEN reg.region_name END,
@@ -864,6 +902,7 @@ export async function 读取PostgreSQL区域经营总览(
     statusCode: 行.status_code,
     extraStatus: 行.extra_status,
     cityName: 行.city_name,
+    serviceArea: 行.service_area,
     regionName: 行.region_name,
     bigRegionName: 行.big_region_name,
     firstVisit: 行.first_visit,

@@ -526,6 +526,11 @@ describe("到期提醒规则扫描", () => {
     await expect(存储.处理一批站内消息(创建测试配置(), "2026-08-01T00:00:00Z", 10)).resolves.toBe(
       1,
     );
+    const 释放顺序 = 领取连接.release.mock.invocationCallOrder[0];
+    const 处理顺序 = 执行连接.query.mock.invocationCallOrder[0];
+    expect(释放顺序).toBeDefined();
+    expect(处理顺序).toBeDefined();
+    expect(释放顺序!).toBeLessThan(处理顺序!);
 
     const 变量查询 = 执行连接.query.mock.calls.find(([语句]) =>
       String(语句).includes("FROM crm.registrations registration"),

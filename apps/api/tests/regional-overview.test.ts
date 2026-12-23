@@ -6,6 +6,7 @@ import {
   构建区域经营总览,
   确定总览范围,
   确定渠道省份,
+  解析主要服务城市,
   解析区域省份规则,
   解析城市省份,
   解析统计月份,
@@ -40,6 +41,7 @@ function 创建渠道(覆盖: Partial<区域经营总览快照渠道> = {}): 区
     statusCode: "active",
     extraStatus: "",
     cityName: "广州市",
+    serviceArea: "",
     regionName: "广州区",
     bigRegionName: "大南区",
     firstVisit: true,
@@ -103,6 +105,17 @@ describe("经营区域归省规则", () => {
     expect(确定渠道省份("", "成都市")).toBe("四川省");
     expect(确定渠道省份("", "")).toBe("");
     expect(确定渠道省份("无法识别的区域", "成都市")).toBe("四川省");
+  });
+
+  it("地图归省优先使用渠道服务区域，服务区域为空时回退所属区域", () => {
+    expect(解析主要服务城市(["苏州市"])).toBe("苏州市");
+    expect(解析主要服务城市("武汉，宜昌，长沙")).toBe("武汉");
+    expect(解析主要服务城市("")).toBe("");
+    expect(确定渠道省份("山东区", "北京市", "苏州市")).toBe("江苏省");
+    expect(确定渠道省份("山东区", "北京市", "")).toBe("山东省");
+    expect(确定渠道省份("山东区", "北京市", "无法识别")).toBe("山东省");
+    expect(确定渠道省份("西区", "", "武汉，宜昌，长沙")).toBe("湖北省");
+    expect(确定渠道省份("西区", "成都市", "")).toBe("四川省");
   });
 });
 
@@ -269,5 +282,35 @@ describe("经营总揽口径与权限边界", () => {
       确认订单金额: 50000,
     });
     expect(结果.省份.find((省份) => 省份.名称 === "北京市")).toBeUndefined();
+  });
+
+  it("全国总览按服务区域优先归省，服务区域为空时回退所属区域", () => {
+    const 范围 = 确定总览范围(创建上下文("superadmin"));
+    const 结果 = 构建区域经营总览(
+      范围,
+      [
+        创建渠道({
+          partnerId: "partner-service-area",
+          partnerName: "服务区域优先渠道",
+          regionName: "山东区",
+          cityName: "济南市",
+          serviceArea: "苏州市",
+          opportunityAmount: 100000,
+        }),
+        创建渠道({
+          partnerId: "partner-region-fallback",
+          partnerName: "所属区域回退渠道",
+          regionName: "山东区",
+          cityName: "济南市",
+          serviceArea: "",
+          opportunityAmount: 200000,
+        }),
+      ],
+      "2026-12",
+      "2026-12-22T00:00:00.000Z",
+    );
+    expect(结果.省份.find((省份) => 省份.名称 === "江苏省")?.渠道总数).toBe(1);
+    expect(结果.省份.find((省份) => 省份.名称 === "山东省")?.渠道总数).toBe(1);
+    expect(结果.省份.find((省份) => 省份.名称 === "山东省")?.有效商机金额).toBe(200000);
   });
 });

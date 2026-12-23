@@ -97,6 +97,7 @@ const 标签层 = ref<HTMLDivElement | null>(null);
 const 提示层 = ref<HTMLDivElement | null>(null);
 const 状态 = ref<"加载中" | "就绪" | "失败">("加载中");
 const 错误信息 = ref("");
+const 提示标题 = ref("");
 const 提示内容 = ref<Array<{ 文本: string; 值: string }>>([]);
 const 提示位置 = ref({ left: 0, top: 0 });
 const 显示提示 = ref(false);
@@ -512,6 +513,8 @@ function 创建背景底板(): void {
 
 function 重置提示(): void {
   显示提示.value = false;
+  提示标题.value = "";
+  提示内容.value = [];
 }
 
 function 更新材质(): void {
@@ -1199,16 +1202,17 @@ function 处理悬停(事件: PointerEvent): void {
     const 省份 = 标题按名称.value.get(城市.省份);
     if (!省份) return;
     渲染器.domElement.style.cursor = "pointer";
+    提示标题.value = `${城市.省份} · ${城市.名称}`;
     提示内容.value = [
-      { 文本: `${城市.省份} · ${城市.名称}`, 值: `${城市.渠道总数} 家` },
+      { 文本: "渠道总量", 值: `${城市.渠道总数} 家` },
       { 文本: "合作中", 值: `${城市.合作中渠道} 家` },
       { 文本: "首单渠道", 值: `${城市.首单渠道} 家` },
       { 文本: "所在省份汇总", 值: `${省份.渠道总数} 家` },
     ];
     const 容器 = 渲染器.domElement.getBoundingClientRect();
     提示位置.value = {
-      left: Math.min(容器.width - 210, Math.max(10, 事件.clientX - 容器.left + 14)),
-      top: Math.min(容器.height - 146, Math.max(10, 事件.clientY - 容器.top + 14)),
+      left: Math.max(10, Math.min(容器.width - 226, 事件.clientX - 容器.left + 14)),
+      top: Math.max(10, Math.min(容器.height - 158, 事件.clientY - 容器.top + 14)),
     };
     显示提示.value = true;
     return;
@@ -1221,19 +1225,24 @@ function 处理悬停(事件: PointerEvent): void {
     return;
   }
   渲染器.domElement.style.cursor = "pointer";
+  const 指标文本 = 属性.指标文本?.[名称] || 格式化指标(属性.指标值[名称] || 0);
+  const 指标单位 = ["合作中渠道", "渠道总量", "有效覆盖", "注册覆盖"].includes(属性.指标名称)
+    ? " 家"
+    : 属性.指标名称 === "商机数"
+      ? " 条"
+      : "";
+  const 已展示渠道总量 = ["渠道总量", "注册覆盖"].includes(属性.指标名称);
+  const 已展示合作中 = ["合作中渠道", "有效覆盖"].includes(属性.指标名称);
+  提示标题.value = 省份.名称;
   提示内容.value = [
-    {
-      文本: 属性.指标名称,
-      值: 属性.指标文本?.[名称] || 格式化指标(属性.指标值[名称] || 0),
-    },
-    { 文本: "渠道总量", 值: `${省份.渠道总数} 家` },
-    { 文本: "合作中", 值: `${省份.合作中渠道} 家` },
-    { 文本: "首单渠道", 值: `${省份.首单渠道} 家` },
+    { 文本: 属性.指标名称, 值: `${指标文本}${指标单位}` },
+    ...(!已展示渠道总量 ? [{ 文本: "渠道总量", 值: `${省份.渠道总数} 家` }] : []),
+    ...(!已展示合作中 ? [{ 文本: "合作中", 值: `${省份.合作中渠道} 家` }] : []),
   ];
   const 容器 = 渲染器.domElement.getBoundingClientRect();
   提示位置.value = {
-    left: Math.min(容器.width - 196, Math.max(10, 事件.clientX - 容器.left + 14)),
-    top: Math.min(容器.height - 130, Math.max(10, 事件.clientY - 容器.top + 14)),
+    left: Math.max(10, Math.min(容器.width - 226, 事件.clientX - 容器.left + 14)),
+    top: Math.max(10, Math.min(容器.height - 158, 事件.clientY - 容器.top + 14)),
   };
   显示提示.value = true;
 }
@@ -1338,8 +1347,8 @@ onBeforeUnmount(() => {
       class="金属地图提示"
       :style="{ left: `${提示位置.left}px`, top: `${提示位置.top}px` }"
     >
-      <strong>{{ 提示内容[0]?.文本 }}</strong>
-      <b>{{ 提示内容[0]?.值 }}</b>
+      <strong>{{ 提示标题 }}</strong>
+      <b v-if="提示内容[0]">{{ 提示内容[0].文本 }} {{ 提示内容[0].值 }}</b>
       <span v-for="项 in 提示内容.slice(1)" :key="项.文本">{{ 项.文本 }} {{ 项.值 }}</span>
     </div>
     <div v-if="状态 === '加载中'" class="金属地图状态">
@@ -1564,7 +1573,7 @@ onBeforeUnmount(() => {
   position: absolute;
   z-index: 9;
   display: grid;
-  width: 184px;
+  width: 208px;
   gap: 3px;
   padding: 10px 12px;
   border: 1px solid rgba(57, 168, 229, 0.65);

@@ -106,9 +106,11 @@ export class 消息消费存储 {
     if (!config.database.url) {
       throw new Error("消息任务进程启动失败：未配置 DATABASE_URL。");
     }
+    const 最大连接数 =
+      config.message.role === "critical" ? Math.max(5, config.message.concurrency.critical + 2) : 2;
     this.数据库连接池 = new Pool({
       connectionString: config.database.url,
-      max: config.message.role === "critical" ? 3 : 2,
+      max: 最大连接数,
     });
     this.任务失败阈值 = config.message.taskFailureThreshold;
   }
@@ -449,25 +451,39 @@ export class 消息消费存储 {
     cutoverAt: string,
     批量: number,
   ): Promise<number> {
+    let 事件集合: 已领取消息事件[] = [];
+    let 领取错误: unknown = null;
     const client = await this.数据库连接池.connect();
     try {
       await client.query("BEGIN");
       await this.登记待消费事件(client, cutoverAt);
-      const 事件集合 = await this.领取待消费事件(client, 批量);
+      事件集合 = await this.领取待消费事件(client, 批量);
       await client.query("COMMIT");
-
-      for (const 事件 of 事件集合) {
-        await this.处理单个事件(事件, config);
-      }
-      await this.记录关键消息任务成功();
-      return 事件集合.length;
     } catch (错误) {
-      await client.query("ROLLBACK");
-      await this.记录关键消息任务失败(错误);
-      throw 错误;
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        // 回滚失败时保留原始错误，释放连接后继续记录失败状态。
+      }
+      领取错误 = 错误;
     } finally {
       client.release();
     }
+
+    if (领取错误) {
+      try {
+        await this.记录关键消息任务失败(领取错误);
+      } catch {
+        // 保留原始领取错误，避免失败状态写入异常覆盖真实原因。
+      }
+      throw 领取错误;
+    }
+
+    for (const 事件 of 事件集合) {
+      await this.处理单个事件(事件, config);
+    }
+    await this.记录关键消息任务成功();
+    return 事件集合.length;
   }
 
   public async 重新领取过期锁(): Promise<number> {
@@ -2266,10 +2282,7 @@ export async function 查询线索认领待审批接收人(
 }
 
 /** 认领审批结果只回报该线索最近一次认领申请人。 */
-export async function 查询线索认领申请人(
-  client: PoolClient,
-  线索编号: string,
-): Promise<string[]> {
+export async function 查询线索认领申请人(client: PoolClient, 线索编号: string): Promise<string[]> {
   const result = await client.query<{ user_id: string }>(
     `
     SELECT DISTINCT user_account.id::text AS user_id

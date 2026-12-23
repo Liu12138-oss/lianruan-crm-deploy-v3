@@ -96,7 +96,11 @@ function 收集已选条件(组列表: 快捷筛选组[]): Array<{ 标签: strin
 
 const 常规组 = computed(() => props.组.filter((组) => !组.更多条件));
 const 更多分组 = computed(() => props.组.filter((组) => 组.更多条件));
-const 已选条件 = computed(() => 收集已选条件(props.组));
+const 已选条件 = computed(() => {
+  const 条件 = 收集已选条件(props.组);
+  const 关键词 = props.搜索词?.trim();
+  return 关键词 ? [{ 标签: "搜索", 值: 关键词 }, ...条件] : 条件;
+});
 const 更多已选条件数 = computed(() => 收集已选条件(更多分组.value).length);
 const 当前激活页签 = computed(() => props.当前页签 || props.页签?.[0] || "");
 

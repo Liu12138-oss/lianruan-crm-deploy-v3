@@ -5,8 +5,10 @@ import type { 业务数据服务, 业务用户上下文, 当前业务用户 } fr
 import { 有效商机条件 } from "./opportunity-stage.js";
 import {
   归类渠道状态,
+  服务区域SQL,
   标准省份全称,
   确定渠道省份,
+  解析主要服务城市,
   读取省份简称,
   type 阶段代码,
 } from "./regional-overview.js";
@@ -635,6 +637,7 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
       partner_name: string;
       region: string;
       city: string;
+      service_area: string;
       status_code: string;
       extra_status: string;
     }>(
@@ -646,9 +649,9 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
              COALESCE(
                NULLIF(p.city_name, ''),
                NULLIF(p.extra_json->>'city', ''),
-               NULLIF(p.extra_json->'serviceAreas'->>0, ''),
                ''
              ) AS city,
+             COALESCE(NULLIF(${服务区域SQL("p")}, ''), '') AS service_area,
              p.status_code,
              COALESCE(p.extra_json->>'status', '') AS extra_status
         FROM channel.partners p
@@ -662,15 +665,20 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
     const 省份覆盖 = new Map<string, { channelCount: number; activeChannelCount: number }>();
     const 未归属渠道列表: 未归属渠道[] = [];
     for (const 行 of 结果.rows) {
-      const 省份 = 确定渠道省份(行.region, 行.city);
+      const 主要服务城市 = 解析主要服务城市(行.service_area);
+      const 省份 = 确定渠道省份(行.region, 行.city, 行.service_area);
       if (!省份) {
         未归属渠道列表.push({
           id: 行.id,
           name: 行.partner_name,
           code: 行.partner_code || "",
           region: 行.region,
-          city: 行.city,
-          reason: 行.city.trim() ? "所在城市无法识别，无法归属到具体省份" : "未填写所在城市",
+          city: 主要服务城市 || 行.city,
+          reason: 行.service_area.trim()
+            ? "服务区域无法识别，无法归属到具体省份"
+            : 行.city.trim()
+              ? "所在城市无法识别，无法归属到具体省份"
+              : "未填写服务区域和所在城市",
         });
         continue;
       }
@@ -695,6 +703,7 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
     const 结果 = await this.pool.query<{
       region: string;
       city: string;
+      service_area: string;
       count: number;
       amount: string;
       active_count: number;
@@ -711,9 +720,9 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
              COALESCE(
                NULLIF(p.city_name, ''),
                NULLIF(p.extra_json->>'city', ''),
-               NULLIF(p.extra_json->'serviceAreas'->>0, ''),
                ''
              ) AS city,
+             COALESCE(NULLIF(${服务区域SQL("p")}, ''), '') AS service_area,
              COUNT(*)::int AS count,
              COALESCE(SUM(o.expected_amount), 0)::text AS amount,
              COUNT(*) FILTER (WHERE ${商机进行中条件()})::int AS active_count,
@@ -725,7 +734,7 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
        WHERE o.deleted_at IS NULL
          AND ${有效商机条件()}
          AND (${范围.sql})
-       GROUP BY 1, 2
+       GROUP BY 1, 2, 3
       `,
       范围.params,
     );
@@ -743,7 +752,7 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
       activeCount += Number(行.active_count || 0);
       activeAmount += 数值(行.active_amount);
       加入聚合(区域, 行.region, 数量, 金额);
-      const 省份名称 = 确定渠道省份(行.region, 行.city);
+      const 省份名称 = 确定渠道省份(行.region, 行.city, 行.service_area);
       if (省份名称) 加入聚合(省份, 省份名称, 数量, 金额);
     }
     return { count, amount, activeCount, activeAmount, provinces: 省份, regions: 区域 };
@@ -754,19 +763,20 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
     const 结果 = await this.pool.query<{
       region: string;
       city: string;
+      service_area: string;
       count: number;
       amount: string;
     }>(
       `
-      SELECT region, city, COUNT(*)::int AS count, COALESCE(SUM(amount), 0)::text AS amount
+      SELECT region, service_area, city, COUNT(*)::int AS count, COALESCE(SUM(amount), 0)::text AS amount
         FROM (
           SELECT COALESCE(NULLIF(p.extra_json->>'region', ''), NULLIF(r.region_name, ''), '') AS region,
                  COALESCE(
                    NULLIF(p.city_name, ''),
                    NULLIF(p.extra_json->>'city', ''),
-                   NULLIF(p.extra_json->'serviceAreas'->>0, ''),
                    ''
                  ) AS city,
+                 COALESCE(NULLIF(${服务区域SQL("p")}, ''), '') AS service_area,
                  o.total_amount AS amount
             FROM crm.orders o
             LEFT JOIN channel.partners p ON p.id = o.partner_id
@@ -776,7 +786,7 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
              AND legacy.display_status IN ('confirmed','processing','shipped','completed')
              AND (${范围.sql})
         ) visible_order
-       GROUP BY region, city
+       GROUP BY region, service_area, city
       `,
       范围.params,
     );
@@ -789,7 +799,7 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
       amount += 金额;
       count += Number(行.count || 0);
       累加金额(区域, 行.region, 金额);
-      const 省份名称 = 确定渠道省份(行.region, 行.city);
+      const 省份名称 = 确定渠道省份(行.region, 行.city, 行.service_area);
       if (省份名称) 累加金额(省份, 省份名称, 金额);
     }
     return { count, amount, provinces: 省份, regions: 区域 };
@@ -800,11 +810,13 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
     const 结果 = await this.pool.query<{
       region: string;
       city: string;
+      service_area: string;
       amount: string;
     }>(
       `
       SELECT COALESCE(NULLIF(p.extra_json->>'region', ''), r.region_name, '') AS region,
-             COALESCE(p.city_name, '') AS city,
+             COALESCE(NULLIF(${服务区域SQL("p")}, ''), '') AS service_area,
+             COALESCE(NULLIF(p.city_name, ''), NULLIF(p.extra_json->>'city', ''), '') AS city,
              COALESCE(SUM(o.total_amount), 0)::text AS amount
         FROM crm.orders o
         JOIN channel.partners p ON p.id = o.partner_id
@@ -821,7 +833,7 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
              ), o.updated_at, o.created_at) AT TIME ZONE 'Asia/Shanghai') =
              EXTRACT(YEAR FROM now() AT TIME ZONE 'Asia/Shanghai')
          AND (${范围.sql})
-       GROUP BY COALESCE(NULLIF(p.extra_json->>'region', ''), r.region_name, ''), p.city_name
+       GROUP BY 1, 2, 3
       `,
       范围.params,
     );
@@ -832,7 +844,7 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
       const 金额 = 数值(行.amount);
       amount += 金额;
       累加金额(区域, 行.region, 金额);
-      const 省份名称 = 确定渠道省份(行.region, 行.city);
+      const 省份名称 = 确定渠道省份(行.region, 行.city, 行.service_area);
       if (省份名称) 累加金额(省份, 省份名称, 金额);
     }
     return { count: 0, amount, provinces: 省份, regions: 区域 };
@@ -1168,6 +1180,7 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
       id: string;
       partner_name: string;
       city_name: string;
+      service_area: string;
       region: string;
       status_code: string;
       extra_status: string;
@@ -1181,9 +1194,9 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
              COALESCE(
                NULLIF(p.city_name, ''),
                NULLIF(p.extra_json->>'city', ''),
-               NULLIF(p.extra_json->'serviceAreas'->>0, ''),
                ''
              ) AS city_name,
+             COALESCE(NULLIF(${服务区域SQL("p")}, ''), '') AS service_area,
              COALESCE(NULLIF(reg.region_name, ''), NULLIF(p.extra_json->>'region', ''), '') AS region,
              p.status_code, COALESCE(p.extra_json->>'status', '') AS extra_status,
              p.partner_level_code,
@@ -1214,7 +1227,7 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
       参数,
     );
     const 全部 = 结果.rows.filter((行) => {
-      if (省份名称) return 确定渠道省份(行.region, 行.city_name) === 省份名称;
+      if (省份名称) return 确定渠道省份(行.region, 行.city_name, 行.service_area) === 省份名称;
       return 区域名称.length === 1 ? true : 区域名称.includes(行.region);
     });
     const 业务指标 = await this.查询渠道下钻指标(全部.map((行) => 行.id));
@@ -1230,8 +1243,8 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
           id: 行.id,
           name: 行.partner_name,
           level,
-          province: 确定渠道省份(行.region, 行.city_name) || 省份名称 || "",
-          city: 行.city_name,
+          province: 确定渠道省份(行.region, 行.city_name, 行.service_area) || 省份名称 || "",
+          city: 解析主要服务城市(行.service_area) || 行.city_name,
           region: 行.region,
           status: 行.extra_status || 行.status_code,
           statusName: 渠道状态名称(行.status_code, 行.extra_status),

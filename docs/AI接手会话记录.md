@@ -3164,3 +3164,103 @@ npm --workspace @lianruan/web run test:e2e
   - Nginx 回退到原生产基线：将 `/opt/lianruan-crm-v3/compose/.env` 的 `V3_NGINX_IMAGE_TAG` 设为 `3.0.0-stage10.20261222-username-lep-report-prod-r2`，在 `compose` 目录执行 `docker compose up -d --no-deps --force-recreate nginx`。
   - API 回退到生产 r1：使用 API 备份目录中的 `docker-compose.yml.before`、`v3.env.before` 恢复配置，在 `compose` 目录执行 `docker compose up -d --no-deps --force-recreate api-1 api-2`；旧镜像保留。
 - 边界：未执行数据库迁移，未修改生产业务数据；Git 未提交、未推送。
+
+### 2026-12-22 生产快捷筛选更新与态势感知地图服务区域归省
+
+- 用户反馈：生产未看到今日快捷筛选改动，要求把今天调整的内容全部更新到生产；态势感知地图改为优先展示渠道商服务区域，服务区域为空时回退所属区域。
+- 生产快捷筛选发布：
+  - 前端以当前本地代码构建生产专用版本，保留快捷筛选、列表精简、有效商机口径和活跃度“分”文案，同时移除生产尚未启用的内部 CRM 同步页面/入口、商机审批展示与“待发起”文案；未覆盖老 UI 静态资源。
+  - API 仅补充快捷筛选依赖字段：渠道列表 `techServiceType`，渠道经营摘要 `当年成交金额`、`当年客单价`；保留有效商机条件与既有 `cooperationLevel` 修复。
+  - 发布版本：API、Nginx 均为 `3.0.0-stage10.20261222-quick-filter-prod-r1`；发布目录 `/opt/lianruan-crm-v3/releases/quick-filter-prod-r1-20261222-171848`；备份目录 `/opt/lianruan-crm-v3/backups/local/quick-filter-prod-r1-20261222-171857`。
+  - 验收：客户管理、商机作战、订单中心、渠道管理四个页面均显示快捷筛选面板，面板高度均为 `142px`、页签数 3-4 个、横向溢出 0、控制台错误 0；商机作战显示有效商机 179 条、1431.02 万元；渠道评分显示“分”；生产页面不含内部 CRM 同步入口。
+- 地图服务区域归省发布：
+  - 归省规则：优先使用渠道 `serviceAreas` 的首个有效服务城市归省；服务区域为空或无法识别时，单省区域回退所属区域，多省区域用所在城市兜底。新增全国标准地市归省表 `city-province-map.ts`，同时兼容标准地市数组与历史逗号/顿号字符串。
+  - 覆盖范围：态势感知商机聚合、累计订单聚合、年度订单聚合、渠道下钻与区域经营总览统一使用同一归省规则；不改数据库结构。
+  - 生产 API 更新为 `3.0.0-stage10.20261222-map-service-area-prod-r1`（Nginx 保持 `quick-filter-prod-r1`）；发布目录 `/opt/lianruan-crm-v3/releases/map-service-area-prod-r1-20261222-172505`；备份目录 `/opt/lianruan-crm-v3/backups/local/map-service-area-prod-r1-20261222-172507`。
+  - 测试环境 API 同步为 `3.0.0-stage10.20261222-map-service-area-test-r1`；备份目录 `/opt/lianruan-crm-v3/backups/local/map-service-area-test-r1-20261222-172648`。
+  - 验收：生产 283 家渠道全部可归省；按服务区域优先归省后，广东省 42、福建省 4、浙江省 17、广西 1、香港 1、西藏 2；商机总数 179、商机金额 14,310,224.00 元保持不变；API-1、API-2、Nginx 均 healthy，页面与接口无异常。
+- 证据目录：`outputs/01a11954-3564-7ba0-bf8f-5db6972bbbe4/快捷筛选-生产环境-20261222/`。
+- 边界：未执行数据库迁移，未修改生产业务数据；新增地图归省源码改动尚未提交 GitHub。
+
+### 2026-12-23 态势感知地图悬浮提示与下钻视角优化（测试环境 situation-map-test-r1）
+
+- 用户需求：鼠标放在省份或大区时显示名称和当前地图口径数量；核对并修复地图下钻与显示不一致问题。
+- 确认方案：区域悬浮采用“区域经营”大区行显示“大区名称 + 当前地图口径数量”，不新增大区地图边界；省级地图按服务区域优先归省，大区下钻按渠道所属区域统计，并在抽屉中明确标注“渠道所属区域”。
+- 实现：
+  - `MetalProvinceMap.vue`：悬浮标题改为省份全称；主指标显示当前地图口径数量，并补充单位；按当前口径去重后保留渠道总量、合作中渠道，移除固定为 0 的“首单渠道”；提示宽度调整为 208px，并修正窄屏定位边界。
+  - `SituationAwarenessPage.vue`：区域经营大区行和未归属大区行增加当前口径悬浮提示；打开区域时清除省份选中态；抽屉打开期间顶部“当前视野”显示当前省份/大区；省级抽屉标注“服务区域归省”和“渠道所属区域”，大区抽屉标注“渠道所属区域”，分省渠道标注“服务区域归省”。
+- 数据问题核对：
+  - 生产 API 旧省级下钻逻辑按静态区域反查渠道，地图按服务区域归省，导致北京 18/17、上海 32/31、福建 4/0、广西 1/0、香港 1/0 不一致；测试环境 API 已包含修复，26 个有渠道省份全部一致。
+  - 生产后续升级时需同步发布本地 `situation-awareness.js` 的省级下钻修复，本轮未触碰生产。
+- 验证：
+  - Web 类型检查、Prettier、构建（`VITE_SITUATION_AWARENESS_ENABLED=true`）通过；全量 Web 测试 446 项中 445 项通过，唯一失败为既有证书页断言。
+  - 测试环境浏览器实测：有效覆盖悬浮显示“山东省 合作中渠道 67 家 渠道总量 67 家”；商机数悬浮显示“山东省 商机数 44 条 渠道总量 67 家 合作中 67 家”；大区行悬浮随口径显示“大东区：合作中渠道 74 家”或“大东区：商机数 23 条”；省份和大区抽屉口径标注正确，关闭后视野恢复全国；控制台错误 0。
+  - 发布前后业务计数一致：渠道 284、客户 245、商机 78、订单 21、报价 35。
+- 测试环境发布：
+  - Nginx 更新为 `3.0.0-stage10.20261223-situation-map-test-r1`，healthy；API、Worker、数据库未改动。
+  - 发布目录：`/opt/lianruan-crm-v3/releases/situation-map-hover-test-r1-20261223-094222`；备份目录：`/opt/lianruan-crm-v3/backups/local/situation-map-hover-test-r1-20261223-094222`。
+  - 回退：将测试环境 `V3_NGINX_IMAGE_TAG` 恢复为 `3.0.0-stage10.20261222-valid-opportunity-activity-test-r1` 并重建 Nginx。
+  - 证据目录：`outputs/01a11954-3564-7ba0-bf8f-5db6972bbbe4/态势感知地图悬浮与下钻-测试环境-20261223/`。
+- 边界：仅更新测试环境；生产 `10.20.3.10` 未连接、未修改；Git 未提交、未推送。
+
+### 2026-12-23 快捷筛选检索非有效商机修复（测试环境 quick-filter-search-test-r1）
+
+- 用户反馈：快捷筛选里的内容搜不到，截图显示客户「山东太阳纸业股份有限公司」有 1 条商机，但商机作战搜索「太阳纸业」为 0 条。
+- 原因：该客户唯一商机 `SJ-20261209-0062` 为 `lost`（输单）；商机作战默认仅展示有效商机，且有效过滤先于快捷搜索和快捷阶段筛选执行，导致搜索和「输单」筛选均为 0；高级搜索勾选「包含非有效商机」后可见 1 条。
+- 实现：
+  - 新增 `opportunity-list-filter.ts` 的 `需要包含非有效商机`：默认无搜索只展示有效商机；输入搜索词或选择「输单」「项目取消」时自动包含非有效商机。
+  - `OpportunityCenterPage.vue` 使用该判断控制过滤范围；包含非有效商机时，商机总数说明切换为「全部状态 N 条 · 当前筛选 M 条」，快捷筛选说明同步提示。
+  - `WarQuickFilter.vue` 将搜索词计入已选条件，顶部显示已选数量，脚注显示「搜索 + 关键词」。
+- 其他模块排查：客户管理、订单中心、渠道管理没有隐藏默认状态过滤，搜索结果正常；只有商机作战存在该共性问题。
+- 验证：Web 类型检查、Prettier、构建通过；全量 Web 测试 451 项中 450 项通过，唯一失败为既有证书页断言；新增/定向测试 18 项通过。
+- 测试环境浏览器实测：默认有效商机 69 条；搜索「江苏鑫海高导」命中 3 条项目取消商机，脚注显示搜索词，指标说明为「全部状态 74 条 · 当前筛选 3 条」；选择「项目取消」显示 5 条；重置后恢复 69 条；客户/订单/渠道搜索正常；控制台错误 0。
+- 发布：测试环境 Nginx 更新为 `3.0.0-stage10.20261223-quick-filter-search-test-r1`，healthy；API、Worker、数据库未改动；发布前后业务计数一致（渠道 284、客户 245、商机 78、订单 21、报价 35）。
+- 发布目录：`/opt/lianruan-crm-v3/releases/quick-filter-search-test-r1-20261223-102251`；备份目录：`/opt/lianruan-crm-v3/backups/local/quick-filter-search-test-r1-20261223-102251`。
+- 回退：测试环境 `V3_NGINX_IMAGE_TAG` 恢复为 `3.0.0-stage10.20261223-situation-map-test-r1` 并重建 Nginx。
+- 证据目录：`outputs/01a11954-3564-7ba0-bf8f-5db6972bbbe4/快捷筛选-非有效商机检索-测试环境-20261223/`。
+- 边界：仅更新测试环境；生产 `10.20.3.10` 未修改；Git 未提交、未推送。
+
+### 2026-12-23 消息提醒未更新修复（消息 Worker 连接池死锁）
+
+- 用户反馈：消息提醒好像没有更新。
+- 排查结论：
+  - 生产 `v3-notification` 队列 wait 积压 29,437 个“关键消息扫描”任务，active 3 个均为 12 月 2 日任务；Worker 日志持续 `job stalled more than allowable limit` / `could not renew lock`。
+  - `message.event_consumptions` 有 196 条 `retry_wait`，成功消费记录停在 12 月 1 日；12 月 22 日消息仅剩负责人转移直接写入的 15 条。
+  - 根因是 `处理一批站内消息` 在持有 1 个数据库连接时，又在 `处理单个事件` 申请第 2 个连接；critical 并发 3、连接池上限 3，形成连接池死锁。
+  - 另：生产 `liulonghai` 在新消息表 `message.notifications` 未读 0，在旧表 `ops.notifications` 仍有 23 条未读；新 UI 不合并旧通知表。
+- 代码修复：
+  - `apps/worker/src/message-store.ts`：领取事务完成后立即释放连接，再处理事件；失败日志写入移出连接占用期；critical 连接池上限调整为 `max(5, 并发数 + 2)`。
+  - `apps/worker/src/message-worker.ts`：队列已有等待/活跃扫描任务时不再追加新任务，防止再次堆积。
+  - `apps/worker/tests/message-store.test.ts`：新增连接释放顺序回归断言。
+- 用户确认：按方案 A，196 条历史积压事件不补发旧提醒，标记 `cancelled`；不得影响其他业务。
+- 本地验证：Worker 测试 90 项通过、构建通过、Prettier 通过。
+- 测试环境：Worker 镜像更新为 `3.0.0-stage10.20261223-message-worker-fix-test-r1`，仅重建三个消息 Worker，均 healthy，队列 wait=0/active=0，扫描任务正常完成。
+- 生产发布：
+  - Worker 镜像更新为 `3.0.0-stage10.20261223-message-worker-fix-prod-r1`，仅覆盖 `message-store.js`、`message-task.js`、`message-worker.js`；仅重建 `worker-message-critical`、`worker-message-integration`、`worker-message-maintenance`，均 healthy。
+  - 196 条历史积压事件按方案 A 标记为 `cancelled`，不补发；队列从 wait=29,437 清理到 wait=0、active=0；3 个历史卡死任务自动失败结束。
+  - 新 Worker 每分钟扫描完成（processedCount=0），队列稳定为 0；API、Nginx、PostgreSQL、Redis、其他 Worker 均未重建、运行正常，`/health/ready` 正常。
+- 备份与回退：
+  - 测试备份：`/opt/lianruan-crm-v3/backups/local/message-worker-fix-test-r1-20261223-105439`。
+  - 生产备份：`/opt/lianruan-crm-v3/backups/local/message-worker-fix-prod-r1-20261223-105722`（含队列 ID、积压事件快照、数据 dump、配置）。
+  - 回退时将 `V3_WORKER_IMAGE_TAG` 恢复为发布前标签并重建三个消息 Worker；历史事件可按备份快照恢复。
+- 边界：未执行数据库迁移，未修改业务表数据；Git 未提交、未推送。
+
+### 2026-12-23 订单预审区域映射修复与生产、测试、GitHub 同步
+
+- 问题背景：生产订单 `LP-2505018-H-smb-liuchengzhou-0512-13` 自动创建预审请求后，泛微返回 `ETEAMS_1200306`，提示必填字段【所属区域】为空。泛微模板“所属区域”选项已调整，生产与测试环境原有区域映射仍使用旧名称，导致江苏区订单无法发起 OA 流程，自动拉群因未进入受理阶段而未执行。
+- 映射修复：
+  - 依据用户提供的旧、新对照表更新 `integration.order_preapproval_region_mappings` 中 14 条有效映射，包括江苏区 → `大东区-江苏区`、上海区（非金） → `大东区-上海政企`、山东区 → `大北区-山东区`、北区（政企企业/政府企业） → `大北区-北区（政府企业）` 等。
+  - 修改前备份：生产 `/opt/lianruan-crm-v3/backups/order_preapproval_region_mappings_20261223-112408.sql`；测试 `/opt/lianruan-crm-v3/backups/order_preapproval_region_mappings_20261223-113012.sql`。
+  - 修改后核对：生产、测试旧映射残留均为 0，有效映射均为 14 条；新映射值均存在于泛微当前 20 个“所属区域”选项中。
+- 生产代码同步：
+  - API 仅覆盖 `situation-awareness.js`，补齐省级下钻按服务区域优先归省、未归属渠道明细等修复；Nginx 使用生产安全构建覆盖 `index.html` 与全部前端资源，包含快捷筛选非有效商机检索修复与态势感知地图悬浮/下钻优化，同时保持测试专属内部 CRM 同步页面、商机审批展示和“待发起”文案不进入生产。
+  - 发布版本：API、Nginx 均为 `3.0.0-stage10.20261223-situation-map-search-prod-r1`；发布目录 `/opt/lianruan-crm-v3/releases/situation-map-search-prod-r1-20261223-113203`；备份目录 `/opt/lianruan-crm-v3/backups/local/situation-map-search-prod-r1-20261223-113307`。
+  - 验收：API-1、API-2、Nginx 均 healthy；`/health/ready` 返回新版本且数据库迁移为 98；`/`、`/login`、`/admin`、`/admin/dashboard`、`/admin/opportunity`、`/admin/order`、`/admin/registration`、`/admin/partners`、`/admin/platform-admin`、`/partner` 均 200；关键前端资源均 200；未登录业务接口均 401；发布前后业务表计数一致；生产页面不包含内部 CRM 测试入口。
+- 测试环境同步：
+  - 映射已按同一对照表更新并核对旧映射残留为 0。
+  - 测试 API `3.0.0-stage10.20261222-map-service-area-test-r1` 的 `situation-awareness.js` 与生产新镜像校验哈希一致；测试 Nginx `3.0.0-stage10.20261223-quick-filter-search-test-r1` 与本地最新前端构建逐文件校验一致，无需重复重建。
+- 订单现状：订单 `LP-2505018-H-smb-liuchengzhou-0512-13` 第 1 轮预审请求仍为 `failed`、无外部流程编号、拉群记录 0 条；本轮未擅自补发或重试，待用户确认后再执行受控重试。
+- 回退：
+  - 应用回退：将生产 API 镜像恢复为 `3.0.0-stage10.20261222-map-service-area-prod-r1`、Nginx 镜像恢复为 `3.0.0-stage10.20261222-quick-filter-prod-r1`，使用备份目录中的 `compose.env.before`、`docker-compose.yml.before`、`v3.env.before` 恢复配置并重建 `api-1`、`api-2`、`nginx`。
+  - 映射回退：使用上述映射备份 SQL 恢复生产或测试的 `integration.order_preapproval_region_mappings` 数据。
+- 边界：未执行数据库迁移，除区域映射外未修改业务表数据；未补发失败订单；Git 随本轮提交推送当前分支。
