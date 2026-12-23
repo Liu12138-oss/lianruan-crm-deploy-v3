@@ -255,4 +255,58 @@ describe("消息规则数据服务", () => {
       version: 4,
     });
   });
+
+  it("查询到期提醒规则返回未跟进类型与逐级升级接收人", async () => {
+    const 当前时间 = new Date("2026-12-23T01:00:00.000Z");
+    const 未跟进规则 = {
+      rule_code: "m3_opportunity_inactivity",
+      reminder_code: "crm.opportunity.inactivity",
+      aggregate_type: "opportunity" as const,
+      rule_name: "商机长期未跟进",
+      reminder_type: "inactivity" as const,
+      template_code: "m3_opportunity_inactivity",
+      data_source_code: "opportunity_inactivity",
+      is_system: true,
+      protection_level: "configurable" as const,
+      status_code: "active" as const,
+      advance_days: [7, 14, 30],
+      dispatch_time: "09:00",
+      workday_only: true,
+      recipient_rule_json: { type: "inactivity_escalation" },
+      channel_codes: ["in_app", "wecom_app", "email"],
+      digest_window_minutes: 0,
+      rule_version: 1,
+      rule_updated_at: 当前时间,
+      updated_by: "platform_superadmin",
+    };
+    const 连接池 = {
+      query: async (语句: string) => {
+        if (语句.includes("FROM iam.users")) {
+          return {
+            rows: [{ id: "11111111-1111-4111-8111-111111111111", username: "platform_superadmin" }],
+          };
+        }
+        if (语句.includes("FROM message.reminder_rules rule")) return { rows: [未跟进规则] };
+        if (语句.includes("INSERT INTO audit.audit_logs")) return { rows: [] };
+        throw new Error(`未覆盖的连接池语句：${语句}`);
+      },
+    } as unknown as Pool;
+    const 服务 = 创建消息规则数据服务({ pool: 连接池 });
+
+    const 结果 = await 服务.查询到期提醒规则({
+      username: "platform_superadmin",
+      requestId: "33333333-3333-4333-8333-333333333333",
+    });
+
+    expect(结果).toHaveLength(1);
+    expect(结果[0]).toMatchObject({
+      ruleCode: "m3_opportunity_inactivity",
+      reminderType: "inactivity",
+      advanceDays: [30, 14, 7],
+      recipientRule: {
+        type: "inactivity_escalation",
+        label: "负责人逐级升级（7天/14天/30天）",
+      },
+    });
+  });
 });

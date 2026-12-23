@@ -3264,3 +3264,25 @@ npm --workspace @lianruan/web run test:e2e
   - 应用回退：将生产 API 镜像恢复为 `3.0.0-stage10.20261222-map-service-area-prod-r1`、Nginx 镜像恢复为 `3.0.0-stage10.20261222-quick-filter-prod-r1`，使用备份目录中的 `compose.env.before`、`docker-compose.yml.before`、`v3.env.before` 恢复配置并重建 `api-1`、`api-2`、`nginx`。
   - 映射回退：使用上述映射备份 SQL 恢复生产或测试的 `integration.order_preapproval_region_mappings` 数据。
 - 边界：未执行数据库迁移，除区域映射外未修改业务表数据；未补发失败订单；Git 随本轮提交推送当前分支。
+
+### 2026-12-23 客户与商机未跟进提醒同步生产与 GitHub
+
+- 用户授权：将测试环境已验证的客户、商机 7/14/30 天未跟进升级提醒同步到生产 `10.20.3.10`，并同步 GitHub；不得带入生产尚未启用的内部 CRM 功能。
+- 生产发布范围：
+  - API 基于 `3.0.0-stage10.20261223-situation-map-search-prod-r1` 仅覆盖 `message-rule-store.js`、`message-rule-routes.js`、共享包 `message-catalog.js` 及对应声明文件，发布为 `3.0.0-stage10.20261223-inactivity-reminder-prod-r1`；`api-1`、`api-2` 滚动重建并健康。
+  - Worker 基于 `3.0.0-stage10.20261223-message-worker-fix-prod-r1` 仅覆盖 `message-store.js`、共享包 `message-catalog.js` 及对应声明文件，仅重建 `worker-message-critical`、`worker-message-maintenance`、`worker-message-integration`；主 Worker、订单预审 Worker、Webhook Worker、PostgreSQL、Redis 均未重建。
+  - Nginx 基于 `3.0.0-stage10.20261223-situation-map-search-prod-r1` 构建生产专用前端，包含提醒规则页修复与生产现有功能，移除内部 CRM 页面、路由和入口；`index.html` 与全部新资源校验一致。
+  - 仅执行迁移 `20261223_S10_059_客户商机未跟进升级提醒`，校验和 `ca1e50e11f9593f75dbedcd4dfc9d868d8bc681cbdf97aa20889c4079c42ce89`；未执行生产缺少的内部 CRM 迁移 `056–058`，数据库迁移数为 99。
+- 发布目录与备份：
+  - 发布目录：`/opt/lianruan-crm-v3/releases/inactivity-reminder-prod-r1-20261223-165507`（含 `SHA256SUMS`，远端校验通过）。
+  - 备份目录：`/opt/lianruan-crm-v3/backups/local/inactivity-reminder-prod-r1-20261223-165524`（含全库 `pg_dump -Fc`、`compose/.env`、`docker-compose.yml`、`deploy.env`、`v3.env`、旧目标文件、Nginx 旧入口、容器清单与业务基线）。
+- 生产验收：
+  - API `3.0.0-stage10.20261223-inactivity-reminder-prod-r1`、`api-1`、`api-2`、Nginx 与三个消息 Worker 均 `healthy`；`/health/ready` 返回新版本且迁移数为 99，依赖正常。
+  - `/`、`/login`、`/admin`、`/admin/dashboard`、`/admin/notifications/rules`、`/partner`、旧 UI 静态入口均正常；入口脚本与提醒设置分片返回 200；生产页面与 API/Worker 镜像未发现内部 CRM 引用。
+  - 新增两条规则 `m3_registration_inactivity`、`m3_opportunity_inactivity` 与对应模板均为 `active`，原有两条到期规则仍保持 `disabled`；`message.channel_accounts` 配置未改变，Worker 配置中外部门禁保持关闭，本次仅生成站内投递。
+  - 首次自动扫描生成 216 条提醒计划，分两批完成 200 + 16 条站内通知，全部 `succeeded`，语义键重复数为 0；下一轮扫描新增 0，无集中补发；API、Worker、Nginx 近期错误日志均为 0。
+  - 发布前后业务表计数一致：渠道 292、报备 369、客户 369、商机 280、报价 34、订单 24、账号 510、审批 346。
+- 回退：
+  - 应用回退：使用备份目录恢复 `compose/.env`、`docker-compose.yml`、`deploy.env`、`v3.env`，在 `/opt/lianruan-crm-v3/compose` 执行 `docker compose --env-file .env up -d --no-deps --force-recreate api-1 api-2 nginx`，再执行 `docker compose --env-file .env --profile message up -d --no-deps --force-recreate worker-message-critical worker-message-maintenance worker-message-integration`；旧镜像保留。
+  - 数据回退：如需撤销本次规则和模板，执行 `/opt/lianruan-crm-v3/database/migrations/20261223_S10_059_客户商机未跟进升级提醒.rollback.sql`，并从 `migration.schema_migrations` 删除对应版本记录；历史通知和投递保留。
+- 边界：未修改客户、商机、报价、订单、渠道、账号等业务数据；未修改生产外部消息通道配置；Git 随本轮提交推送当前分支。

@@ -5,7 +5,7 @@
  */
 
 export type 提醒渠道代码 = "in_app" | "wecom" | "wecom_app" | "sms" | "email";
-export type 提醒任务类型 = "expiry" | "event";
+export type 提醒任务类型 = "expiry" | "inactivity" | "event";
 export type 提醒接收人类型 = "dynamic" | "roles" | "users" | "org" | "region" | "partners";
 
 export interface 提醒变量定义 {
@@ -17,6 +17,7 @@ export interface 到期数据源定义 {
   code: string;
   label: string;
   reminderCode: string;
+  reminderType: "expiry" | "inactivity";
   aggregateType: "registration" | "opportunity" | "quote" | "order";
   variables: 提醒变量定义[];
 }
@@ -35,6 +36,7 @@ export const 到期数据源目录: 到期数据源定义[] = [
     code: "registration_expiring",
     label: "客户报备保护期到期",
     reminderCode: "crm.registration.expiring",
+    reminderType: "expiry",
     aggregateType: "registration",
     variables: [
       { name: "customer_name", label: "客户名称" },
@@ -50,6 +52,7 @@ export const 到期数据源目录: 到期数据源定义[] = [
     code: "opportunity_expected_close",
     label: "商机预计成交日到期",
     reminderCode: "crm.opportunity.expected_close",
+    reminderType: "expiry",
     aggregateType: "opportunity",
     variables: [
       { name: "customer_name", label: "客户名称" },
@@ -65,6 +68,7 @@ export const 到期数据源目录: 到期数据源定义[] = [
     code: "quote_valid_until",
     label: "报价有效期到期",
     reminderCode: "crm.quote.expiring",
+    reminderType: "expiry",
     aggregateType: "quote",
     variables: [
       { name: "customer_name", label: "客户名称" },
@@ -80,6 +84,7 @@ export const 到期数据源目录: 到期数据源定义[] = [
     code: "order_delivery_date",
     label: "订单交付日期到期",
     reminderCode: "crm.order.delivery_date",
+    reminderType: "expiry",
     aggregateType: "order",
     variables: [
       { name: "order_name", label: "订单名称" },
@@ -95,6 +100,7 @@ export const 到期数据源目录: 到期数据源定义[] = [
     code: "opportunity_next_action",
     label: "商机下次跟进计划到期",
     reminderCode: "crm.opportunity.next_action",
+    reminderType: "expiry",
     aggregateType: "opportunity",
     variables: [
       { name: "customer_name", label: "客户名称" },
@@ -103,6 +109,39 @@ export const 到期数据源目录: 到期数据源定义[] = [
       { name: "business_no", label: "商机编号" },
       { name: "due_date", label: "下次跟进日" },
       { name: "days_left", label: "剩余天数" },
+    ],
+  },
+  {
+    code: "registration_inactivity",
+    label: "客户长期未跟进",
+    reminderCode: "crm.registration.inactivity",
+    reminderType: "inactivity",
+    aggregateType: "registration",
+    variables: [
+      { name: "customer_name", label: "客户名称" },
+      { name: "partner_name", label: "渠道商名称" },
+      { name: "submitter_name", label: "提报人" },
+      { name: "business_no", label: "报备编号" },
+      { name: "last_progress_date", label: "最近进展日" },
+      { name: "inactive_days", label: "未跟进天数" },
+      { name: "threshold_days", label: "当前提醒阈值" },
+    ],
+  },
+  {
+    code: "opportunity_inactivity",
+    label: "商机长期未跟进",
+    reminderCode: "crm.opportunity.inactivity",
+    reminderType: "inactivity",
+    aggregateType: "opportunity",
+    variables: [
+      { name: "customer_name", label: "客户名称" },
+      { name: "partner_name", label: "渠道商名称" },
+      { name: "submitter_name", label: "提报人" },
+      { name: "business_no", label: "商机编号" },
+      { name: "last_progress_date", label: "最近进展日" },
+      { name: "inactive_days", label: "未跟进天数" },
+      { name: "threshold_days", label: "当前提醒阈值" },
+      { name: "expected_amount", label: "预计金额" },
     ],
   },
 ];

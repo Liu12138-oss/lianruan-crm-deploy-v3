@@ -131,8 +131,20 @@ const 事件中文名 = (事件代码: unknown): string => {
 
 const 提醒类型映射: Record<string, string> = {
   event: "事件提醒",
+  expiry: "到期提醒",
   reminder: "到期提醒",
+  inactivity: "未跟进提醒",
   task: "自定义任务",
+};
+
+const 提醒代码映射: Record<string, string> = {
+  "crm.registration.expiring": "客户报备保护期到期",
+  "crm.opportunity.expected_close": "商机预计成交日到期",
+  "crm.registration.inactivity": "客户长期未跟进",
+  "crm.opportunity.inactivity": "商机长期未跟进",
+  "crm.quote.expiring": "报价有效期到期",
+  "crm.order.delivery_date": "订单交付日期到期",
+  "crm.opportunity.next_action": "商机下次跟进计划到期",
 };
 
 const 消息分类映射: Record<string, string> = {
@@ -165,9 +177,13 @@ function 规则状态文本(规则: Record<string, unknown>): string {
   return 文本(规则.状态, "已配置");
 }
 
-const 到期提醒规则 = computed(() =>
-  规则列表.value.filter((规则) => 文本(规则.reminderType) === "reminder"),
-);
+function 是定时提醒(规则: Record<string, unknown>): boolean {
+  const 类型 = 文本(规则.reminderType);
+  return 类型 === "reminder" || 类型 === "expiry" || 类型 === "inactivity";
+}
+
+const 业务事件规则 = computed(() => 规则列表.value.filter((规则) => !是定时提醒(规则)));
+const 到期提醒规则 = computed(() => 规则列表.value.filter((规则) => 是定时提醒(规则)));
 
 interface 列表项 {
   id: string;
@@ -201,7 +217,7 @@ const 规则列表项 = computed<列表项[]>(() => {
     }));
   if (当前分类.value === "业务事件")
     return 生成(
-      规则列表.value.filter((规则) => 文本(规则.reminderType) !== "reminder"),
+      业务事件规则.value,
       (项) => `${渠道文本(项)} · ${接收人文本(项)}`,
       () => 规则状态文本({ statusCode: "active" }),
       () => "green",
@@ -209,9 +225,10 @@ const 规则列表项 = computed<列表项[]>(() => {
   if (当前分类.value === "到期提醒")
     return 生成(
       到期提醒规则.value,
-      (项) => `${渠道文本(项)} · ${中文名或默认(文本(项.reminderCode), {}, "定时扫描")}`,
-      () => "启用",
-      () => "blue",
+      (项) =>
+        `${渠道文本(项)} · ${提醒代码映射[文本(项.reminderCode)] || 中文名或默认(文本(项.reminderCode), {}, "定时扫描")}`,
+      (项) => 规则状态文本(项),
+      (项) => (项.statusCode === "active" ? "blue" : "gray"),
     );
   if (当前分类.value === "任务模板")
     return 生成(
@@ -299,9 +316,7 @@ const 指标 = computed<指标项[]>(() => {
     return [
       {
         label: "业务事件规则",
-        value: String(
-          规则列表.value.filter((规则) => 文本(规则.reminderType) !== "reminder").length,
-        ),
+        value: String(业务事件规则.value.length),
         unit: "条",
         note: "事件触发提醒",
       },
@@ -397,7 +412,7 @@ async function 加载() {
     const [通道, 投递, 规则, 模板, 任务模板] = await Promise.all([
       取数据("/api/messages/platform/channels"),
       取数据("/api/messages/platform/deliveries?limit=100"),
-      取数据("/api/messages/platform/rules"),
+      取规则数据(),
       取数据("/api/messages/platform/rules/templates"),
       取数据("/api/messages/platform/rules/task-templates"),
     ]);
@@ -410,6 +425,25 @@ async function 加载() {
     错误.value = 异常 instanceof Error ? 异常.message : "消息配置加载失败。";
   } finally {
     加载中.value = false;
+  }
+}
+
+async function 取规则数据(): Promise<Array<Record<string, unknown>>> {
+  try {
+    const 响应 = await fetch("/api/messages/platform/rules", { credentials: "include" });
+    if (响应.status === 401) {
+      处理业务会话失效();
+      return [];
+    }
+    if (!响应.ok) return [];
+    const 结果 = (await 响应.json()) as {
+      data?: { items?: unknown; reminderItems?: unknown };
+    };
+    const items = Array.isArray(结果.data?.items) ? 结果.data.items : [];
+    const reminderItems = Array.isArray(结果.data?.reminderItems) ? 结果.data.reminderItems : [];
+    return [...items, ...reminderItems] as Array<Record<string, unknown>>;
+  } catch {
+    return [];
   }
 }
 
@@ -590,12 +624,7 @@ async function 切换形态(形态: string) {
                     </tr>
                   </thead>
                   <tbody>
-                    <tr
-                      v-for="(规则, 序号) in 规则列表
-                        .filter((项) => 文本(项.reminderType) !== 'reminder')
-                        .slice(0, 12)"
-                      :key="序号"
-                    >
+                    <tr v-for="(规则, 序号) in 业务事件规则.slice(0, 12)" :key="序号">
                       <td>
                         <span class="record-title">{{ 规则名称(规则) }}</span>
                       </td>
@@ -687,13 +716,7 @@ async function 切换形态(形态: string) {
             </template>
             <template v-else>
               <div class="info-item">
-                <span>业务事件</span
-                ><strong
-                  >{{
-                    规则列表.filter((项) => 文本(项.reminderType) !== "reminder").length
-                  }}
-                  条</strong
-                >
+                <span>业务事件</span><strong>{{ 业务事件规则.length }} 条</strong>
               </div>
               <div class="info-item">
                 <span>到期提醒</span><strong>{{ 到期提醒规则.length }} 条</strong>

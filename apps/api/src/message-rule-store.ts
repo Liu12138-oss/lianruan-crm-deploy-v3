@@ -55,7 +55,7 @@ export interface 平台到期提醒规则 {
   reminderCode: string;
   aggregateType: string;
   ruleName: string;
-  reminderType: "expiry";
+  reminderType: "expiry" | "inactivity";
   templateCode: string;
   dataSourceCode: string;
   isSystem: boolean;
@@ -106,7 +106,7 @@ export interface 模板更新输入 {
   version: number;
 }
 
-export type 任务模板类型 = "expiry" | "event";
+export type 任务模板类型 = "expiry" | "inactivity" | "event";
 
 export interface 任务模板默认接收人 {
   type: string;
@@ -567,7 +567,10 @@ class PostgreSQL消息规则数据服务 implements 消息规则数据服务 {
   public async 创建任务模板(用户: 消息规则当前用户, 输入: 任务模板创建输入): Promise<平台任务模板> {
     const 操作人 = await this.读取超级管理员(用户);
     const 参数 = 归一化任务模板输入(输入);
-    const 到期数据源 = 参数.类型 === "expiry" ? 查找到期数据源(参数.数据源代码 || "") : undefined;
+    const 到期数据源 =
+      参数.类型 === "expiry" || 参数.类型 === "inactivity"
+        ? 查找到期数据源(参数.数据源代码 || "")
+        : undefined;
     const 提醒代码 = 到期数据源?.reminderCode ?? null;
     const 聚合类型 = 到期数据源?.aggregateType ?? null;
     校验模板引用(参数.标题, 参数.正文, 参数.变量);
@@ -881,14 +884,14 @@ class PostgreSQL消息规则数据服务 implements 消息规则数据服务 {
         ],
       );
       let 结果: 平台事件规则 | 平台到期提醒规则;
-      if (模板.reminder_type === "expiry") {
+      if (模板.reminder_type === "expiry" || 模板.reminder_type === "inactivity") {
         await client.query(
           `INSERT INTO message.reminder_rules (
              rule_code, reminder_code, aggregate_type, rule_name, template_code,
              data_source_code, reminder_type, advance_days, dispatch_time, workday_only,
              recipient_rule_json, channel_codes, digest_window_minutes, status_code,
              rule_protection_code
-           ) VALUES ($1,$2,$3,$4,$5,$6,'expiry',$7::integer[],$8::time,$9,$10::jsonb,$11::jsonb,$12,$13,'configurable')`,
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::integer[],$9::time,$10,$11::jsonb,$12::jsonb,$13,$14,'configurable')`,
           [
             任务代码,
             模板.reminder_code,
@@ -896,6 +899,7 @@ class PostgreSQL消息规则数据服务 implements 消息规则数据服务 {
             任务名称,
             任务代码,
             模板.data_source_code,
+            模板.reminder_type,
             提前天数,
             `${执行时间}:00`,
             仅工作日,
@@ -1347,10 +1351,10 @@ interface 事件规则行 {
 
 interface 到期提醒规则行 {
   rule_code: string;
-  reminder_code: "crm.registration.expiring" | "crm.opportunity.expected_close";
+  reminder_code: string;
   aggregate_type: "registration" | "opportunity";
   rule_name: string;
-  reminder_type: "expiry";
+  reminder_type: "expiry" | "inactivity";
   template_code: string;
   data_source_code: string;
   is_system: boolean;
@@ -1422,6 +1426,7 @@ const 接收人规则名称: Record<string, string> = {
   account_current_approver: "当前阶段审批人",
   order_current_approver: "当前审批人",
   business_owner: "当前业务负责人",
+  inactivity_escalation: "负责人逐级升级（7天/14天/30天）",
   registration_creator_and_owner: "报备创建人和当前负责人",
   registration_pending_approver: "报备待审批人（可配置范围）",
   platform_administrator: "全部平台管理员",
@@ -1556,7 +1561,11 @@ interface 归一化任务模板参数 {
 function 归一化任务模板输入(输入: 任务模板创建输入): 归一化任务模板参数 {
   const 名称 = String(输入.templateName ?? "").trim();
   if (!名称) throw new 应用错误("V3_MESSAGE_TASK_TEMPLATE_INVALID", "模板名称不能为空。", 400);
-  if (输入.reminderType !== "expiry" && 输入.reminderType !== "event") {
+  if (
+    输入.reminderType !== "expiry" &&
+    输入.reminderType !== "inactivity" &&
+    输入.reminderType !== "event"
+  ) {
     throw new 应用错误("V3_MESSAGE_TASK_TEMPLATE_INVALID", "提醒任务类型不合法。", 400);
   }
   const 类别 = String(输入.categoryCode ?? "").trim();
@@ -1570,11 +1579,11 @@ function 归一化任务模板输入(输入: 任务模板创建输入): 归一�
   let 数据源代码: string | null = null;
   let 事件代码: string | null = null;
   let 变量: Array<{ name: string; label: string }> = [];
-  if (输入.reminderType === "expiry") {
+  if (输入.reminderType === "expiry" || 输入.reminderType === "inactivity") {
     数据源代码 = String(输入.dataSourceCode ?? "").trim();
     const 数据源 = 查找到期数据源(数据源代码);
-    if (!数据源)
-      throw new 应用错误("V3_MESSAGE_TASK_TEMPLATE_INVALID", "到期数据源不在受控目录中。", 400);
+    if (!数据源 || 数据源.reminderType !== 输入.reminderType)
+      throw new 应用错误("V3_MESSAGE_TASK_TEMPLATE_INVALID", "提醒数据源不在受控目录中。", 400);
     变量 = 数据源.variables;
   } else {
     事件代码 = String(输入.eventCode ?? "").trim();
@@ -1600,7 +1609,9 @@ function 归一化任务模板输入(输入: 任务模板创建输入): 归一�
     优先级,
     接收人: 校验接收人规则(输入.recipientRule ?? { type: "business_owner" }),
     渠道: 校验通道集合(输入.channelCodes ?? ["in_app"]),
-    提前天数: 校验提前天数(输入.advanceDays ?? [30, 7, 1]),
+    提前天数: 校验提前天数(
+      输入.advanceDays ?? (输入.reminderType === "inactivity" ? [7, 14, 30] : [30, 7, 1]),
+    ),
     执行时间,
     仅工作日: typeof 输入.workdayOnly === "boolean" ? 输入.workdayOnly : true,
     汇总窗口: 校验汇总窗口(输入.digestWindowMinutes ?? 0),
@@ -1629,6 +1640,7 @@ function 校验接收人规则(输入: unknown): Record<string, unknown> {
   const 动态类型 = new Set([
     "account_current_approver",
     "business_owner",
+    "inactivity_escalation",
     "order_current_approver",
     "registration_creator_and_owner",
     "registration_pending_approver",
@@ -1736,7 +1748,7 @@ function 校验提前天数(value: unknown): number[] {
   ) {
     throw new 应用错误(
       "V3_MESSAGE_REMINDER_RULE_INVALID",
-      "到期提前天数只能从 1、3、7、14、30、60、90 中选择且不能重复。",
+      "提醒天数只能从 1、3、7、14、30、60、90 中选择且不能重复。",
       400,
     );
   }
@@ -1824,7 +1836,7 @@ function 转换到期提醒规则(row: 到期提醒规则行): 平台到期提�
     reminderCode: row.reminder_code,
     aggregateType: row.aggregate_type,
     ruleName: row.rule_name,
-    reminderType: "expiry",
+    reminderType: row.reminder_type,
     templateCode: row.template_code,
     dataSourceCode: row.data_source_code,
     isSystem: row.is_system,

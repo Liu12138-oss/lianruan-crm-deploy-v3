@@ -39,6 +39,7 @@ interface 已领取提醒计划 {
   recipientUserId: string;
   templateCode: string;
   dueOn: string;
+  advanceDays: number;
   semanticKey: string;
   digestWindowMinutes: 0 | 15 | 60;
   dispatchAfter: string;
@@ -628,8 +629,11 @@ export class 消息消费存储 {
     const 是工作日 = 星期 >= 1 && 星期 <= 5;
     const 规则结果 = await this.数据库连接池.query<{
       rule_code: string;
+      rule_name: string;
       reminder_code: string;
       aggregate_type: string;
+      reminder_type: "expiry" | "inactivity";
+      created_date: string;
       advance_days: number[];
       dispatch_time: string;
       workday_only: boolean;
@@ -640,7 +644,10 @@ export class 消息消费存储 {
       data_source_code: string;
     }>(
       `
-      SELECT rule.rule_code, rule.reminder_code, rule.aggregate_type, rule.advance_days,
+      SELECT rule.rule_code, rule.rule_name, rule.reminder_code, rule.aggregate_type,
+             rule.reminder_type,
+             to_char(rule.created_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD') AS created_date,
+             rule.advance_days,
              to_char(rule.dispatch_time, 'HH24:MI') AS dispatch_time, rule.workday_only,
              rule.recipient_rule_json, rule.channel_codes, rule.digest_window_minutes,
              rule.template_code, rule.data_source_code
@@ -654,12 +661,23 @@ export class 消息消费存储 {
       if (当前时间 < 规则.dispatch_time) continue;
       const 聚合集合 = await 扫描到期聚合(this.数据库连接池, 规则.data_source_code);
       for (const 聚合 of 聚合集合) {
-        for (const 天数 of 规则.advance_days) {
-          if (!聚合.dueOn || 聚合.dueOn !== 加天数(今天, 天数)) continue;
+        if (!聚合.dueOn) continue;
+        const 待登记阈值: number[] = [];
+        if (规则.reminder_type === "inactivity") {
+          const 阈值 = 选择未跟进阈值(规则.advance_days, 今天, 聚合.dueOn);
+          const 启用日 = 规则.created_date || 今天;
+          if (阈值 !== null && 加天数(聚合.dueOn, 阈值) >= 启用日) 待登记阈值.push(阈值);
+        } else {
+          for (const 天数 of 规则.advance_days) {
+            if (聚合.dueOn === 加天数(今天, 天数)) 待登记阈值.push(天数);
+          }
+        }
+        for (const 天数 of 待登记阈值) {
           const 接收人 = await 解析到期任务接收人(
             this.数据库连接池,
             聚合,
             规则.recipient_rule_json,
+            天数,
           );
           for (const 接收人编号 of 接收人) {
             const 语义键 = crypto
@@ -679,14 +697,17 @@ export class 消息消费存储 {
             const 投递结果 = await this.数据库连接池.query(
               `
               INSERT INTO message.reminder_schedules (
-                reminder_code, aggregate_type, aggregate_id, recipient_user_id, due_on,
-                advance_days, digest_window_minutes, dispatch_after, semantic_key, channel_codes
-              ) VALUES ($1,$2,$3::uuid,$4::uuid,$5::date,$6,$7,
-                        (timezone('Asia/Shanghai', now())::date + $8::time) AT TIME ZONE 'Asia/Shanghai',
-                        $9, $10::jsonb)
+                rule_code, rule_name, reminder_code, aggregate_type, aggregate_id,
+                recipient_user_id, due_on, advance_days, digest_window_minutes,
+                dispatch_after, semantic_key, channel_codes
+              ) VALUES ($1,$2,$3,$4,$5::uuid,$6::uuid,$7::date,$8,$9,
+                        (timezone('Asia/Shanghai', now())::date + $10::time) AT TIME ZONE 'Asia/Shanghai',
+                        $11, $12::jsonb)
               ON CONFLICT (semantic_key) DO NOTHING
               `,
               [
+                规则.rule_code,
+                规则.rule_name,
                 规则.reminder_code,
                 规则.aggregate_type,
                 聚合.aggregateId,
@@ -720,6 +741,7 @@ export class 消息消费存储 {
       dispatch_after: string;
       channel_codes: 已领取提醒计划["channelCodes"];
       template_code: string;
+      advance_days: number;
     }>(
       `
       WITH 候选 AS (
@@ -743,7 +765,7 @@ export class 消息消费存储 {
                 schedule.aggregate_id::text, schedule.recipient_user_id::text,
                 schedule.due_on::text, schedule.semantic_key,
                 schedule.digest_window_minutes, schedule.dispatch_after::text,
-                schedule.channel_codes, 候选.template_code
+                schedule.channel_codes, schedule.advance_days, 候选.template_code
       `,
       [批量],
     );
@@ -755,6 +777,7 @@ export class 消息消费存储 {
       recipientUserId: 行.recipient_user_id,
       templateCode: 行.template_code,
       dueOn: 行.due_on,
+      advanceDays: 行.advance_days,
       semanticKey: 行.semantic_key,
       digestWindowMinutes: 行.digest_window_minutes,
       dispatchAfter: 行.dispatch_after,
@@ -991,7 +1014,7 @@ export class 消息消费存储 {
           [计划.aggregateId],
         );
         const 行 = result.rows[0];
-        变量集合.push({
+        const 变量: 模板变量字典 = {
           customer_name: 行?.customer_name || "",
           business_no: 行?.business_no || "",
           due_date: 计划.dueOn,
@@ -999,7 +1022,13 @@ export class 消息消费存储 {
           days_left: 计算剩余天数(计划.dueOn),
           partner_name: 行?.partner_name || "未绑定渠道商",
           submitter_name: 行?.submitter_name || "未登记提报人",
-        });
+        };
+        if (计划.reminderCode === "crm.registration.inactivity") {
+          变量.last_progress_date = 计划.dueOn;
+          变量.inactive_days = 计算已过天数(计划.dueOn);
+          变量.threshold_days = String(计划.advanceDays);
+        }
+        变量集合.push(变量);
       } else if (计划.aggregateType === "opportunity") {
         const result = await client.query<{
           customer_name: string | null;
@@ -1023,7 +1052,7 @@ export class 消息消费存储 {
           [计划.aggregateId],
         );
         const 行 = result.rows[0];
-        变量集合.push({
+        const 变量: 模板变量字典 = {
           customer_name: 行?.customer_name || "",
           business_no: 行?.business_no || "",
           due_date: 计划.dueOn,
@@ -1031,7 +1060,13 @@ export class 消息消费存储 {
           expected_amount: 行?.expected_amount || "",
           partner_name: 行?.partner_name || "未绑定渠道商",
           submitter_name: 行?.submitter_name || "未登记提报人",
-        });
+        };
+        if (计划.reminderCode === "crm.opportunity.inactivity") {
+          变量.last_progress_date = 计划.dueOn;
+          变量.inactive_days = 计算已过天数(计划.dueOn);
+          变量.threshold_days = String(计划.advanceDays);
+        }
+        变量集合.push(变量);
       } else if (计划.aggregateType === "quote") {
         const result = await client.query<{
           customer_name: string | null;
@@ -2006,7 +2041,11 @@ function 构建到期提醒标题(reminderCode: 已领取提醒计划["reminderC
   const 名称 =
     reminderCode === "crm.registration.expiring"
       ? "客户报备保护期即将到期"
-      : "商机预计成交日即将到期";
+      : reminderCode === "crm.registration.inactivity"
+        ? "客户长期未跟进"
+        : reminderCode === "crm.opportunity.inactivity"
+          ? "商机长期未跟进"
+          : "商机预计成交日即将到期";
   return 数量 > 1 ? `${名称}（共 ${数量} 项）` : 名称;
 }
 
@@ -2018,6 +2057,16 @@ function 构建到期提醒正文(
     return 是合并提醒
       ? "请在平台查看即将到期的客户报备，并安排后续处理。"
       : "请在平台查看客户报备，并安排后续处理。";
+  }
+  if (reminderCode === "crm.registration.inactivity") {
+    return 是合并提醒
+      ? "请在平台查看长期未跟进的客户，并安排后续处理。"
+      : "请在平台查看长期未跟进的客户，并及时补充跟进记录。";
+  }
+  if (reminderCode === "crm.opportunity.inactivity") {
+    return 是合并提醒
+      ? "请在平台查看长期未跟进的商机，并安排后续处理。"
+      : "请在平台查看长期未跟进的商机，并及时更新进展。";
   }
   return 是合并提醒
     ? "请在平台查看即将到期的商机，并及时更新进展。"
@@ -2367,6 +2416,31 @@ function 加天数(日期: string, 天数: number): string {
   return 值.toISOString().slice(0, 10);
 }
 
+function 当前上海日期(): string {
+  return new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Shanghai" }))
+    .toISOString()
+    .slice(0, 10);
+}
+
+function 日期差天数(较晚日期: string, 较早日期: string): number {
+  const 较晚 = new Date(`${较晚日期}T00:00:00Z`).getTime();
+  const 较早 = new Date(`${较早日期}T00:00:00Z`).getTime();
+  if (!Number.isFinite(较晚) || !Number.isFinite(较早)) return 0;
+  return Math.round((较晚 - 较早) / 86_400_000);
+}
+
+function 选择未跟进阈值(阈值集合: number[], 今天: string, 最近进展日: string): number | null {
+  const 未跟进天数 = 日期差天数(今天, 最近进展日);
+  const 已达到阈值 = [...new Set(阈值集合)]
+    .filter((天数) => Number.isFinite(天数) && 天数 > 0 && 未跟进天数 >= 天数)
+    .sort((左, 右) => 右 - 左);
+  return 已达到阈值[0] ?? null;
+}
+
+function 计算已过天数(日期值: string): string {
+  return String(Math.max(0, 日期差天数(当前上海日期(), 日期值)));
+}
+
 function 校验事件通道集合(
   value: unknown,
 ): Array<"in_app" | "wecom" | "wecom_app" | "sms" | "email"> {
@@ -2506,6 +2580,51 @@ interface 到期聚合上下文 {
   dueOn: string | null;
 }
 
+/** 商机最近有效进展：创建、跟进、阶段变更、金额或预计成交日变更取最大值。 */
+function 商机最近进展CTEs(): string {
+  return `
+    最新跟进 AS (
+      SELECT followup.opportunity_id, MAX(followup.followup_at) AS last_followup_at
+        FROM crm.opportunity_followups followup
+       GROUP BY followup.opportunity_id
+    ),
+    最新阶段 AS (
+      SELECT stage_history.opportunity_id, MAX(stage_history.changed_at) AS last_stage_at
+        FROM crm.opportunity_stage_history stage_history
+       GROUP BY stage_history.opportunity_id
+    ),
+    字段变更 AS (
+      SELECT audit_row.target_id, MAX(audit_row.created_at) AS last_changed_at
+        FROM audit.audit_logs audit_row
+       WHERE audit_row.module_code IN ('opportunity', 'opportunities')
+         AND audit_row.action_code = 'opportunity.updated'
+         AND COALESCE(audit_row.after_json->'changedFields', '[]'::jsonb)
+             ?| ARRAY['amount', 'expectedClose']::text[]
+       GROUP BY audit_row.target_id
+    ),
+    商机进展 AS (
+      SELECT opportunity.id,
+             opportunity.customer_id,
+             opportunity.status_code,
+             opportunity.owner_user_id,
+             COALESCE(opportunity.region_id, partner.region_id) AS region_id,
+             opportunity.partner_id,
+             GREATEST(
+               opportunity.created_at,
+               COALESCE(最新跟进.last_followup_at, opportunity.created_at),
+               COALESCE(最新阶段.last_stage_at, opportunity.created_at),
+               COALESCE(字段变更.last_changed_at, opportunity.created_at)
+             ) AS last_progress_at
+        FROM crm.opportunities opportunity
+        LEFT JOIN channel.partners partner ON partner.id = opportunity.partner_id
+        LEFT JOIN 最新跟进 ON 最新跟进.opportunity_id = opportunity.id
+        LEFT JOIN 最新阶段 ON 最新阶段.opportunity_id = opportunity.id
+        LEFT JOIN 字段变更 ON 字段变更.target_id = opportunity.id::text
+       WHERE opportunity.deleted_at IS NULL
+    )
+  `;
+}
+
 /**
  * 到期数据源白名单映射。只允许在受控 SQL 清单中选择数据源，禁止任意表名或表达式。
  * 新数据源必须先在此登记 SQL 并评审，再开放到提醒任务模板目录。
@@ -2637,10 +2756,78 @@ async function 扫描到期聚合(
         partnerId: 行.partner_id,
         dueOn: 行.due_on,
       })),
+    opportunity_inactivity: async () =>
+      (
+        await client.query<{
+          aggregate_id: string;
+          owner_user_id: string | null;
+          region_id: string | null;
+          partner_id: string | null;
+          due_on: string | null;
+        }>(
+          `
+          WITH ${商机最近进展CTEs()}
+          SELECT id AS aggregate_id, owner_user_id, region_id, partner_id,
+                 to_char(last_progress_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD') AS due_on
+            FROM 商机进展
+           WHERE status_code = 'active'
+          `,
+        )
+      ).rows.map((行) => ({
+        aggregateId: 行.aggregate_id,
+        ownerUserId: 行.owner_user_id,
+        regionId: 行.region_id,
+        partnerId: 行.partner_id,
+        dueOn: 行.due_on,
+      })),
+    registration_inactivity: async () =>
+      (
+        await client.query<{
+          aggregate_id: string;
+          owner_user_id: string | null;
+          region_id: string | null;
+          partner_id: string | null;
+          due_on: string | null;
+        }>(
+          `
+          WITH ${商机最近进展CTEs()},
+          客户进展 AS (
+            SELECT registration.id,
+                   registration.owner_user_id,
+                   COALESCE(registration.region_id, partner.region_id) AS region_id,
+                   registration.partner_id,
+                   GREATEST(
+                     COALESCE(registration.approved_at, registration.created_at),
+                     COALESCE(商机最新.最近进展时间, COALESCE(registration.approved_at, registration.created_at))
+                   ) AS last_progress_at
+              FROM crm.registrations registration
+              JOIN crm.customers customer ON customer.id = registration.customer_id
+              LEFT JOIN channel.partners partner ON partner.id = registration.partner_id
+              LEFT JOIN LATERAL (
+                SELECT MAX(商机进展.last_progress_at) AS 最近进展时间
+                  FROM 商机进展
+                 WHERE 商机进展.customer_id = registration.customer_id
+              ) 商机最新 ON true
+             WHERE registration.status_code IN ('approved', 'converted')
+               AND registration.deleted_at IS NULL
+               AND customer.deleted_at IS NULL
+          )
+          SELECT id AS aggregate_id, owner_user_id, region_id, partner_id,
+                 to_char(last_progress_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD') AS due_on
+            FROM 客户进展
+          `,
+        )
+      ).rows.map((行) => ({
+        aggregateId: 行.aggregate_id,
+        ownerUserId: 行.owner_user_id,
+        regionId: 行.region_id,
+        partnerId: 行.partner_id,
+        dueOn: 行.due_on,
+      })),
   };
   const 执行 = 映射[数据源代码];
   if (!执行) {
-    throw new 不可重试消息错误(`到期数据源不在受控扫描清单中：${数据源代码}`);
+    throw new 不可重试消息错误(`提醒数据源不在受控扫描清单中：${数据源代码}`);
   }
   return 执行();
 }
@@ -2653,6 +2840,7 @@ async function 解析到期任务接收人(
   client: 数据库查询执行器,
   聚合: 到期聚合上下文,
   规则: { type?: string; scope?: Record<string, unknown> },
+  阈值天数 = 0,
 ): Promise<string[]> {
   const 类型 = 规则.type || "";
   const 范围 = (规则.scope && typeof 规则.scope === "object" ? 规则.scope : {}) as Record<
@@ -2670,6 +2858,54 @@ async function 解析到期任务接收人(
       [聚合.ownerUserId],
     );
     return 结果.rows.map((行) => 行.user_id);
+  }
+  if (类型 === "inactivity_escalation") {
+    const 接收人集合 = new Set<string>();
+    if (聚合.ownerUserId) {
+      const 负责人结果 = await client.query<{ user_id: string }>(
+        `
+        SELECT user_account.id::text AS user_id
+          FROM iam.users user_account
+         WHERE user_account.id = $1::uuid
+           AND user_account.status_code = 'active'
+        `,
+        [聚合.ownerUserId],
+      );
+      负责人结果.rows.forEach((行) => 接收人集合.add(行.user_id));
+    }
+    if (阈值天数 >= 14 && 聚合.partnerId) {
+      const 管理员结果 = await client.query<{ user_id: string }>(
+        `
+        SELECT DISTINCT member.user_id::text AS user_id
+          FROM channel.partner_members member
+          JOIN iam.users user_account ON user_account.id = member.user_id
+         WHERE member.partner_id = $1::uuid
+           AND member.member_role_code = 'partner_admin'
+           AND member.status_code = 'active'
+           AND member.ended_at IS NULL
+           AND member.archived_at IS NULL
+           AND user_account.status_code = 'active'
+        `,
+        [聚合.partnerId],
+      );
+      管理员结果.rows.forEach((行) => 接收人集合.add(行.user_id));
+    }
+    if (阈值天数 >= 30 && 聚合.regionId) {
+      const 区管结果 = await client.query<{ user_id: string }>(
+        `
+        SELECT DISTINCT user_account.id::text AS user_id
+          FROM iam.users user_account
+          JOIN iam.user_roles user_role ON user_role.user_id = user_account.id
+          JOIN iam.roles role ON role.id = user_role.role_id AND role.status_code = 'active'
+         WHERE user_account.status_code = 'active'
+           AND role.role_code = 'region_manager'
+           AND user_account.region_id = $1::uuid
+        `,
+        [聚合.regionId],
+      );
+      区管结果.rows.forEach((行) => 接收人集合.add(行.user_id));
+    }
+    return [...接收人集合];
   }
   if (类型 === "users") {
     const 用户 = Array.isArray(范围.userIds) ? (范围.userIds as string[]) : [];

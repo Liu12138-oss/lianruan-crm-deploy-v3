@@ -329,7 +329,7 @@ function 读取到期规则更新(req: Request): 到期提醒规则更新输入 
   if (!Array.isArray(body.advanceDays) || !是有效提前天数(body.advanceDays)) {
     throw new 应用错误(
       "V3_MESSAGE_REMINDER_RULE_INVALID",
-      "到期提前天数只能从 1、3、7、14、30、60、90 中选择且不能重复。",
+      "提醒天数只能从 1、3、7、14、30、60、90 中选择且不能重复。",
       400,
     );
   }
@@ -441,6 +441,7 @@ function 读取接收人规则(value: unknown): { type: string } {
     const 动态 = new Set([
       "account_current_approver",
       "business_owner",
+      "inactivity_escalation",
       "order_current_approver",
       "registration_creator_and_owner",
       "registration_pending_approver",
@@ -586,7 +587,7 @@ function 读取共享任务字段(body: Record<string, unknown>): {
   }
   if (body.advanceDays !== undefined) {
     if (!Array.isArray(body.advanceDays)) {
-      throw new 应用错误("V3_MESSAGE_TASK_INVALID", "到期提前天数格式无效。", 400);
+      throw new 应用错误("V3_MESSAGE_TASK_INVALID", "提醒天数格式无效。", 400);
     }
     结果.advanceDays = [...body.advanceDays] as number[];
   }
@@ -659,8 +660,16 @@ function 读取任务模板创建(req: Request): 任务模板创建输入 {
   if (typeof body.templateName !== "string" || !body.templateName.trim()) {
     throw new 应用错误("V3_MESSAGE_TASK_TEMPLATE_INVALID", "模板名称不能为空。", 400);
   }
-  if (body.reminderType !== "expiry" && body.reminderType !== "event") {
-    throw new 应用错误("V3_MESSAGE_TASK_TEMPLATE_INVALID", "模板类型只能为到期或事件。", 400);
+  if (
+    body.reminderType !== "expiry" &&
+    body.reminderType !== "inactivity" &&
+    body.reminderType !== "event"
+  ) {
+    throw new 应用错误(
+      "V3_MESSAGE_TASK_TEMPLATE_INVALID",
+      "模板类型只能为到期、未跟进或事件。",
+      400,
+    );
   }
   if (typeof body.categoryCode !== "string" || typeof body.priorityCode !== "string") {
     throw new 应用错误("V3_MESSAGE_TASK_TEMPLATE_INVALID", "模板类别与优先级不能为空。", 400);

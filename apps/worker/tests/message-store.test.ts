@@ -109,8 +109,10 @@ describe("到期提醒规则扫描", () => {
         rows: [
           {
             rule_code: "m3_registration_expiring",
+            rule_name: "客户报备保护期到期",
             reminder_code: "crm.registration.expiring",
             aggregate_type: "registration",
+            reminder_type: "expiry",
             advance_days: [30, 7, 1],
             dispatch_time: "00:00",
             workday_only: false,
@@ -157,7 +159,11 @@ describe("到期提醒规则扫描", () => {
     expect(规则查询语句).toContain("WHERE rule.status_code = 'active'");
     const 登记语句 = 查询数据库.mock.calls[5]?.[0] as string;
     expect(登记语句).toContain("INSERT INTO message.reminder_schedules");
+    expect(登记语句).toContain("rule_code, rule_name");
     expect(登记语句).toContain("ON CONFLICT (semantic_key) DO NOTHING");
+    const 登记参数 = 查询数据库.mock.calls[5]?.[1] as unknown[];
+    expect(登记参数[0]).toBe("m3_registration_expiring");
+    expect(登记参数[1]).toBe("客户报备保护期到期");
   });
 
   it("规则表尚无任何记录时保留旧的全局提前天数兼容路径", async () => {
@@ -177,6 +183,329 @@ describe("到期提醒规则扫描", () => {
     const 兼容登记语句 = 查询数据库.mock.calls[2]?.[0] as string;
     expect(兼容登记语句).toContain("SELECT $1::integer AS advance_days");
     expect(兼容登记语句).not.toContain("message.reminder_rules rule");
+  });
+
+  it.each([
+    { 未跟进天数: 8, 预期阈值: 7, 预期接收人: ["负责人"], 查管理员: false, 查区管: false },
+    {
+      未跟进天数: 20,
+      预期阈值: 14,
+      预期接收人: ["负责人", "管理员"],
+      查管理员: true,
+      查区管: false,
+    },
+    {
+      未跟进天数: 40,
+      预期阈值: 30,
+      预期接收人: ["负责人", "管理员", "区管"],
+      查管理员: true,
+      查区管: true,
+    },
+  ])(
+    "商机 $未跟进天数 天未跟进时按 $预期阈值 天阈值逐级升级",
+    async ({ 未跟进天数, 预期阈值, 预期接收人, 查管理员, 查区管 }) => {
+      const 负责人 = "11111111-1111-4111-8111-111111111111";
+      const 管理员 = "22222222-2222-4222-8222-222222222222";
+      const 区管 = "33333333-3333-4333-8333-333333333333";
+      const 接收人编号映射: Record<string, string> = { 负责人, 管理员, 区管 };
+      const 规则 = {
+        rule_code: "m3_opportunity_inactivity",
+        rule_name: "商机长期未跟进",
+        reminder_code: "crm.opportunity.inactivity",
+        aggregate_type: "opportunity",
+        reminder_type: "inactivity",
+        created_date: 加天数(上海今天(), -60),
+        advance_days: [7, 14, 30],
+        dispatch_time: "00:00",
+        workday_only: false,
+        recipient_rule_json: { type: "inactivity_escalation" },
+        channel_codes: ["in_app"],
+        digest_window_minutes: 0,
+        template_code: "m3_opportunity_inactivity",
+        data_source_code: "opportunity_inactivity",
+      };
+      const 聚合 = {
+        aggregate_id: "44444444-4444-4444-8444-444444444444",
+        owner_user_id: 负责人,
+        partner_id: "55555555-5555-4555-8555-555555555555",
+        region_id: "66666666-6666-4666-8666-666666666666",
+        due_on: 加天数(上海今天(), -未跟进天数),
+      };
+      查询数据库.mockImplementation(async (语句: unknown) => {
+        const SQL = String(语句);
+        if (SQL.includes("to_regclass")) return { rows: [{ exists: true }] };
+        if (SQL.includes("SELECT count(*)::text AS count")) return { rows: [{ count: "1" }] };
+        if (SQL.includes("FROM message.reminder_rules rule")) return { rows: [规则] };
+        if (SQL.includes("FROM 商机进展")) return { rows: [聚合] };
+        if (SQL.includes("user_account.id = $1::uuid")) return { rows: [{ user_id: 负责人 }] };
+        if (SQL.includes("member_role_code = 'partner_admin'")) {
+          return { rows: [{ user_id: 管理员 }, { user_id: 负责人 }] };
+        }
+        if (SQL.includes("role.role_code = 'region_manager'")) {
+          return { rows: [{ user_id: 区管 }, { user_id: 管理员 }] };
+        }
+        if (SQL.includes("INSERT INTO message.reminder_schedules")) {
+          return { rowCount: 1, rows: [] };
+        }
+        if (SQL.includes("FROM message.reminder_schedules schedule")) return { rows: [] };
+        return { rows: [] };
+      });
+      const 存储 = new 消息消费存储(创建测试配置());
+
+      await expect(存储.扫描并投递到期提醒(创建测试配置())).resolves.toEqual({
+        scheduledCount: 预期接收人.length,
+        notifiedCount: 0,
+      });
+
+      const 登记调用 = 查询数据库.mock.calls.filter(([语句]) =>
+        String(语句).includes("INSERT INTO message.reminder_schedules"),
+      );
+      expect(登记调用).toHaveLength(预期接收人.length);
+      expect(new Set(登记调用.map(([, 参数]) => (参数 as unknown[])[5]))).toEqual(
+        new Set(预期接收人.map((名称) => 接收人编号映射[名称])),
+      );
+      for (const [, 参数] of 登记调用) {
+        const 实参 = 参数 as unknown[];
+        expect(实参[0]).toBe("m3_opportunity_inactivity");
+        expect(实参[1]).toBe("商机长期未跟进");
+        expect(实参[7]).toBe(预期阈值);
+      }
+      const 是否查询管理员 = 查询数据库.mock.calls.some(([语句]) =>
+        String(语句).includes("member_role_code = 'partner_admin'"),
+      );
+      const 是否查询区管 = 查询数据库.mock.calls.some(([语句]) =>
+        String(语句).includes("role.role_code = 'region_manager'"),
+      );
+      expect(是否查询管理员).toBe(查管理员);
+      expect(是否查询区管).toBe(查区管);
+    },
+  );
+
+  it("商机未满 7 天不生成未跟进提醒计划", async () => {
+    const 规则 = {
+      rule_code: "m3_opportunity_inactivity",
+      rule_name: "商机长期未跟进",
+      reminder_code: "crm.opportunity.inactivity",
+      aggregate_type: "opportunity",
+      reminder_type: "inactivity",
+      created_date: 加天数(上海今天(), -60),
+      advance_days: [7, 14, 30],
+      dispatch_time: "00:00",
+      workday_only: false,
+      recipient_rule_json: { type: "inactivity_escalation" },
+      channel_codes: ["in_app"],
+      digest_window_minutes: 0,
+      template_code: "m3_opportunity_inactivity",
+      data_source_code: "opportunity_inactivity",
+    };
+    const 聚合 = {
+      aggregate_id: "44444444-4444-4444-8444-444444444444",
+      owner_user_id: "11111111-1111-4111-8111-111111111111",
+      partner_id: null,
+      region_id: null,
+      due_on: 加天数(上海今天(), -3),
+    };
+    查询数据库.mockImplementation(async (语句: unknown) => {
+      const SQL = String(语句);
+      if (SQL.includes("to_regclass")) return { rows: [{ exists: true }] };
+      if (SQL.includes("SELECT count(*)::text AS count")) return { rows: [{ count: "1" }] };
+      if (SQL.includes("FROM message.reminder_rules rule")) return { rows: [规则] };
+      if (SQL.includes("FROM 商机进展")) return { rows: [聚合] };
+      if (SQL.includes("FROM message.reminder_schedules schedule")) return { rows: [] };
+      return { rows: [] };
+    });
+    const 存储 = new 消息消费存储(创建测试配置());
+
+    await expect(存储.扫描并投递到期提醒(创建测试配置())).resolves.toEqual({
+      scheduledCount: 0,
+      notifiedCount: 0,
+    });
+    expect(
+      查询数据库.mock.calls.some(([语句]) =>
+        String(语句).includes("INSERT INTO message.reminder_schedules"),
+      ),
+    ).toBe(false);
+  });
+
+  it("规则启用前已经越过阈值的存量对象不集中补发", async () => {
+    const 规则 = {
+      rule_code: "m3_opportunity_inactivity",
+      rule_name: "商机长期未跟进",
+      reminder_code: "crm.opportunity.inactivity",
+      aggregate_type: "opportunity",
+      reminder_type: "inactivity",
+      created_date: 上海今天(),
+      advance_days: [7, 14, 30],
+      dispatch_time: "00:00",
+      workday_only: false,
+      recipient_rule_json: { type: "inactivity_escalation" },
+      channel_codes: ["in_app"],
+      digest_window_minutes: 0,
+      template_code: "m3_opportunity_inactivity",
+      data_source_code: "opportunity_inactivity",
+    };
+    const 聚合 = {
+      aggregate_id: "44444444-4444-4444-8444-444444444444",
+      owner_user_id: "11111111-1111-4111-8111-111111111111",
+      partner_id: null,
+      region_id: null,
+      due_on: 加天数(上海今天(), -20),
+    };
+    查询数据库.mockImplementation(async (语句: unknown) => {
+      const SQL = String(语句);
+      if (SQL.includes("to_regclass")) return { rows: [{ exists: true }] };
+      if (SQL.includes("SELECT count(*)::text AS count")) return { rows: [{ count: "1" }] };
+      if (SQL.includes("FROM message.reminder_rules rule")) return { rows: [规则] };
+      if (SQL.includes("FROM 商机进展")) return { rows: [聚合] };
+      if (SQL.includes("FROM message.reminder_schedules schedule")) return { rows: [] };
+      return { rows: [] };
+    });
+    const 存储 = new 消息消费存储(创建测试配置());
+
+    await expect(存储.扫描并投递到期提醒(创建测试配置())).resolves.toEqual({
+      scheduledCount: 0,
+      notifiedCount: 0,
+    });
+  });
+
+  it("客户未跟进按关联商机与报备通过时间计算并升级到渠道管理员", async () => {
+    const 负责人 = "11111111-1111-4111-8111-111111111111";
+    const 管理员 = "22222222-2222-4222-8222-222222222222";
+    const 规则 = {
+      rule_code: "m3_registration_inactivity",
+      rule_name: "客户长期未跟进",
+      reminder_code: "crm.registration.inactivity",
+      aggregate_type: "registration",
+      reminder_type: "inactivity",
+      created_date: 加天数(上海今天(), -60),
+      advance_days: [7, 14, 30],
+      dispatch_time: "00:00",
+      workday_only: false,
+      recipient_rule_json: { type: "inactivity_escalation" },
+      channel_codes: ["in_app"],
+      digest_window_minutes: 0,
+      template_code: "m3_registration_inactivity",
+      data_source_code: "registration_inactivity",
+    };
+    const 聚合 = {
+      aggregate_id: "77777777-7777-4777-8777-777777777777",
+      owner_user_id: 负责人,
+      partner_id: "88888888-8888-4888-8888-888888888888",
+      region_id: null,
+      due_on: 加天数(上海今天(), -18),
+    };
+    查询数据库.mockImplementation(async (语句: unknown) => {
+      const SQL = String(语句);
+      if (SQL.includes("to_regclass")) return { rows: [{ exists: true }] };
+      if (SQL.includes("SELECT count(*)::text AS count")) return { rows: [{ count: "1" }] };
+      if (SQL.includes("FROM message.reminder_rules rule")) return { rows: [规则] };
+      if (SQL.includes("FROM 客户进展")) return { rows: [聚合] };
+      if (SQL.includes("user_account.id = $1::uuid")) return { rows: [{ user_id: 负责人 }] };
+      if (SQL.includes("member_role_code = 'partner_admin'"))
+        return { rows: [{ user_id: 管理员 }] };
+      if (SQL.includes("INSERT INTO message.reminder_schedules")) return { rowCount: 1, rows: [] };
+      if (SQL.includes("FROM message.reminder_schedules schedule")) return { rows: [] };
+      return { rows: [] };
+    });
+    const 存储 = new 消息消费存储(创建测试配置());
+
+    await expect(存储.扫描并投递到期提醒(创建测试配置())).resolves.toEqual({
+      scheduledCount: 2,
+      notifiedCount: 0,
+    });
+    const 扫描语句 = String(
+      查询数据库.mock.calls.find(([语句]) => String(语句).includes("FROM 客户进展"))?.[0],
+    );
+    expect(扫描语句).toContain("registration.status_code IN ('approved', 'converted')");
+    expect(扫描语句).toContain("registration.approved_at");
+    expect(扫描语句).toContain("商机进展.customer_id = registration.customer_id");
+    expect(扫描语句).toContain("opportunity_stage_history");
+    expect(扫描语句).toContain("after_json->'changedFields'");
+    const 登记调用 = 查询数据库.mock.calls.filter(([语句]) =>
+      String(语句).includes("INSERT INTO message.reminder_schedules"),
+    );
+    for (const [, 参数] of 登记调用) {
+      const 实参 = 参数 as unknown[];
+      expect(实参[2]).toBe("crm.registration.inactivity");
+      expect(实参[7]).toBe(14);
+    }
+  });
+
+  it("未跟进提醒模板渲染最近进展日、未跟进天数和当前阈值", async () => {
+    const 连接 = {
+      query: vi.fn().mockImplementation((语句: unknown) => {
+        const SQL = String(语句);
+        if (SQL.includes("FROM message.templates")) return Promise.resolve({ rows: [] });
+        if (SQL.includes("FROM message.reminder_templates")) {
+          return Promise.resolve({
+            rows: [
+              {
+                title_template: "商机【{{customer_name}}】已 {{inactive_days}} 天未跟进",
+                body_template:
+                  "最近一次有效进展为 {{last_progress_date}}，已连续 {{inactive_days}} 天未跟进，当前提醒级别为 {{threshold_days}} 天，预计金额 {{expected_amount}}。",
+              },
+            ],
+          });
+        }
+        if (SQL.includes("FROM crm.opportunities opportunity")) {
+          return Promise.resolve({
+            rows: [
+              {
+                customer_name: "测试客户",
+                business_no: "SJ-20261223-0001",
+                expected_amount: "100000",
+                partner_name: "测试渠道",
+                submitter_name: "张三",
+              },
+            ],
+          });
+        }
+        if (SQL.includes("INSERT INTO message.notifications")) {
+          return Promise.resolve({
+            rows: [{ id: "99999999-9999-4999-8999-999999999999" }],
+          });
+        }
+        return Promise.resolve({ rows: [], rowCount: 1 });
+      }),
+      release: vi.fn(),
+    };
+    const 配置 = 创建测试配置();
+    const 存储实例 = new 消息消费存储(配置);
+    (存储实例 as unknown as { 数据库连接池: { connect(): Promise<typeof 连接> } }).数据库连接池 = {
+      connect: vi.fn().mockResolvedValue(连接),
+    };
+    const 存储 = 存储实例 as unknown as {
+      写入提醒通知组(...参数: unknown[]): Promise<void>;
+    };
+
+    await 存储.写入提醒通知组(
+      [
+        {
+          id: "00000000-0000-4000-8000-000000000061",
+          reminderCode: "crm.opportunity.inactivity",
+          aggregateType: "opportunity",
+          aggregateId: "00000000-0000-4000-8000-000000000062",
+          recipientUserId: "00000000-0000-4000-8000-000000000063",
+          templateCode: "m3_opportunity_inactivity",
+          dueOn: 加天数(上海今天(), -20),
+          advanceDays: 14,
+          semanticKey: "未跟进提醒语义键",
+          digestWindowMinutes: 0,
+          dispatchAfter: "2026-12-23T01:00:00.000Z",
+          channelCodes: ["in_app"],
+        },
+      ],
+      配置,
+    );
+
+    const 通知调用 = 连接.query.mock.calls.find(([语句]) =>
+      String(语句).includes("INSERT INTO message.notifications"),
+    );
+    const 通知参数 = 通知调用?.[1] as unknown[];
+    expect(通知参数[4]).toBe("商机【测试客户】已 20 天未跟进");
+    expect(通知参数[5]).toContain("已连续 20 天未跟进");
+    expect(通知参数[5]).toContain("当前提醒级别为 14 天");
+    expect(通知参数[5]).toContain("预计金额 100000");
   });
 
   it("待投递查询携带当前尝试次数，用于生成可重试的队列任务编号", async () => {

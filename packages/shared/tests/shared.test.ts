@@ -143,6 +143,36 @@ describe("统一提醒变量目录", () => {
       expect.arrayContaining(["iam.account.approval.pending", "channel.partner.approval.pending"]),
     );
   });
+
+  it("客户与商机未跟进数据源登记为未跟进类型并声明升级变量", () => {
+    const 客户未跟进 = 到期数据源目录.find((数据源) => 数据源.code === "registration_inactivity");
+    const 商机未跟进 = 到期数据源目录.find((数据源) => 数据源.code === "opportunity_inactivity");
+
+    expect(客户未跟进).toMatchObject({
+      reminderType: "inactivity",
+      reminderCode: "crm.registration.inactivity",
+      aggregateType: "registration",
+    });
+    expect(商机未跟进).toMatchObject({
+      reminderType: "inactivity",
+      reminderCode: "crm.opportunity.inactivity",
+      aggregateType: "opportunity",
+    });
+    for (const 数据源 of [客户未跟进, 商机未跟进]) {
+      expect(数据源?.variables.map((变量) => 变量.name)).toEqual(
+        expect.arrayContaining([
+          "customer_name",
+          "partner_name",
+          "submitter_name",
+          "business_no",
+          "last_progress_date",
+          "inactive_days",
+          "threshold_days",
+        ]),
+      );
+    }
+    expect(商机未跟进?.variables.map((变量) => 变量.name)).toContain("expected_amount");
+  });
 });
 
 describe("正式报价单 PDF", () => {

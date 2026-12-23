@@ -567,6 +567,35 @@ describe("提醒规则管理接口", () => {
     });
 
     await agent
+      .put("/api/messages/platform/rules/reminders/m3_opportunity_inactivity")
+      .set("Origin", "http://127.0.0.1:5173")
+      .send({
+        statusCode: "active",
+        advanceDays: [7, 14, 30],
+        dispatchTime: "09:00",
+        workdayOnly: true,
+        recipientRule: "inactivity_escalation",
+        channelCodes: ["in_app", "wecom_app", "email"],
+        digestWindowMinutes: 0,
+        version: 1,
+        confirm: "确认",
+      })
+      .expect(200);
+    expect(ruleService.最后到期更新).toEqual({
+      规则代码: "m3_opportunity_inactivity",
+      输入: {
+        statusCode: "active",
+        advanceDays: [30, 14, 7],
+        dispatchTime: "09:00",
+        workdayOnly: true,
+        recipientRule: "inactivity_escalation",
+        channelCodes: ["in_app", "wecom_app", "email"],
+        digestWindowMinutes: 0,
+        version: 1,
+      },
+    });
+
+    await agent
       .put("/api/messages/platform/rules/reminders/m3_registration_expiring")
       .set("Origin", "http://127.0.0.1:5173")
       .send({
