@@ -28,8 +28,22 @@
 
 ## 04 — 测试与测试环境验收
 
-**状态：** in_progress
+**状态：** done
 
 - [x] 补充迁移、接口、前端行为和权限测试
 - [x] 本地类型检查、构建、格式检查通过（`git diff --check` 与 Prettier 均通过）
-- [ ] 测试环境执行迁移并验收名称修改、弃用隐藏、筛选恢复、到期判断和新增禁入
+- [x] 测试环境执行迁移并验收名称修改、弃用隐藏、筛选恢复、到期判断和新增禁入
+
+## 05 — 测试环境、生产与 GitHub 发布记录
+
+- 测试环境版本：`3.0.0-stage10.20261224-channel-cooperation-test-r1`。
+- 测试发布目录：`/opt/lianruan-crm-v3/releases/channel-cooperation-test-r1`。
+- 测试备份目录：`/opt/lianruan-crm-v3/backups/local/channel-cooperation-test-r1-20261224-150038`。
+- 测试迁移：`103 -> 104`，仅执行 `20261224_S10_060_渠道商合作状态与期限`；测试读取接口返回合作状态、起止日期和过期标记，存量 272 家渠道均为合作中。
+- 生产最终版本：`3.0.0-stage10.20261224-channel-cooperation-prod-r3`。
+- 生产发布目录：`/opt/lianruan-crm-v3/releases/channel-cooperation-prod-r3`。
+- 生产备份目录：`/opt/lianruan-crm-v3/backups/local/channel-cooperation-prod-r3-20261224-151117`。
+- 生产迁移：`99 -> 100`，仅执行 `S10_060`，未执行内部 CRM 迁移 `056–058`；存量 277 家渠道均为合作中。
+- 生产验收：登录、渠道、客户、商机、报价、订单、待审批、操作审计、超期提醒接口均返回 200；API 与 Nginx 近 10 分钟 500/错误日志均为 0。
+- 生产发布说明：`prod-r1` 因带入内部 CRM 代码发布失败并自动回滚；`prod-r2` 因带入生产未启用的商机审批字段导致登录 500，已立即手动回滚并撤销迁移；`prod-r3` 使用排除内部 CRM 与商机审批的生产专用 API/Web 构建发布成功。
+- Git：代码提交 `3645e1f`，并同步至当前分支 `codex/customer-lifecycle-warranty-20261019`。
