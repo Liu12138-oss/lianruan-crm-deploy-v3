@@ -509,7 +509,7 @@ describe("线索接口", () => {
     expect(创建.body.data.企业规模).toBe("1000-2000人");
     expect(创建.body.data.关键信号).toHaveLength(2);
     expect(创建.body.data.招标信息.状态).toBe("招标中");
-    expect(创建.body.data.价值等级名称).toBe("高价值");
+    expect(创建.body.data.价值等级名称).toBe("重点机会线索");
     expect(创建.body.data.原始数据.价值等级判定依据).toBe("手动新建线索固定高价值");
 
     await 超管

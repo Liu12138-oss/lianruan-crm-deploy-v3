@@ -77,10 +77,47 @@ export interface 区域摘要 {
 export interface 趋势点 {
   date: string;
   confirmedOrderAmount: number;
+  orderCount: number;
   opportunityAmount: number;
   leadCount: number;
   registrationCount: number;
   opportunityCount: number;
+}
+
+export type 趋势范围类型 = "national" | "bigRegion" | "province" | "region";
+
+export interface 业务趋势点 {
+  month: string;
+  customerCount: number;
+  opportunityCount: number;
+  opportunityAmount: number;
+  orderCount: number;
+  confirmedOrderAmount: number;
+}
+
+export interface 业务趋势汇总 {
+  customerCount: number;
+  opportunityCount: number;
+  opportunityAmount: number;
+  orderCount: number;
+  confirmedOrderAmount: number;
+  peakMonth: string;
+}
+
+export interface 业务趋势结果 {
+  scope: { type: 趋势范围类型; name: string };
+  startMonth: string;
+  endMonth: string;
+  dataAsOf: string;
+  points: 业务趋势点[];
+  summary: 业务趋势汇总;
+}
+
+export interface 读取态势趋势参数 {
+  startMonth?: string;
+  endMonth?: string;
+  scopeType?: 趋势范围类型;
+  scopeName?: string;
 }
 
 export interface 排行项 {
@@ -216,6 +253,16 @@ export async function 读取态势事件(cursor?: string, limit = 50): Promise<�
   const 参数 = new URLSearchParams({ limit: String(limit) });
   if (cursor) 参数.set("after", cursor);
   return 请求<事件结果>(`/api/stage9/situation-awareness/events?${参数.toString()}`);
+}
+
+export async function 读取态势趋势(参数: 读取态势趋势参数 = {}): Promise<业务趋势结果> {
+  const 查询 = new URLSearchParams();
+  if (参数.startMonth) 查询.set("startMonth", 参数.startMonth);
+  if (参数.endMonth) 查询.set("endMonth", 参数.endMonth);
+  if (参数.scopeType) 查询.set("scopeType", 参数.scopeType);
+  if (参数.scopeName) 查询.set("scopeName", 参数.scopeName);
+  const 查询串 = 查询.toString();
+  return 请求<业务趋势结果>(`/api/stage9/situation-awareness/trend${查询串 ? `?${查询串}` : ""}`);
 }
 
 export async function 读取态势下钻(参数: {

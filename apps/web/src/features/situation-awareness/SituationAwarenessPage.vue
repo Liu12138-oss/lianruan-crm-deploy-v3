@@ -13,6 +13,7 @@ import {
 } from "../../api/situation-awareness-client.js";
 import { 概览金额 } from "../../shared/format/business-format.js";
 import MetalProvinceMap from "../platform/MetalProvinceMap.vue";
+import BusinessTrendPanel from "./BusinessTrendPanel.vue";
 import { 构建下钻渠道网络, 构建全国渠道网络 } from "./channel-network.js";
 
 type 地图模式类型 =
@@ -44,7 +45,6 @@ const 事件刷新中 = ref(false);
 const 全屏中 = ref(false);
 const 最近快照刷新 = ref("");
 const 最近事件刷新 = ref("");
-const 趋势悬停索引 = ref<number | null>(null);
 const 未归属弹窗可见 = ref(false);
 
 let 快照定时器 = 0;
@@ -283,19 +283,6 @@ const 无有效覆盖省份 = computed(() =>
         .map((省份) => 省份.name)
     : [],
 );
-const 趋势最大金额 = computed(() =>
-  Math.max(1, ...(快照.value?.trend || []).map((点) => 点.opportunityAmount)),
-);
-const 趋势悬停点 = computed(() => {
-  if (趋势悬停索引.value === null) return null;
-  return 快照.value?.trend[趋势悬停索引.value] || null;
-});
-const 趋势悬停位置 = computed(() => {
-  const 总数 = 快照.value?.trend.length || 0;
-  if (!总数 || 趋势悬停索引.value === null) return "50%";
-  const 百分比 = ((趋势悬停索引.value + 0.5) / 总数) * 100;
-  return `${Math.min(92, Math.max(8, 百分比))}%`;
-});
 const 阶段最大数量 = computed(() =>
   Math.max(1, ...(快照.value?.stages || []).map((阶段) => 阶段.count)),
 );
@@ -569,10 +556,6 @@ function 渠道口径文本(渠道: 网络渠道节点): string {
   return 渠道.statusName === "待审核" ? "待注册" : "已注册";
 }
 
-function 设置趋势悬停(索引: number | null) {
-  趋势悬停索引.value = 索引;
-}
-
 function 格式百分比(value: number): string {
   return `${(value * 100).toFixed(1)}%`;
 }
@@ -760,43 +743,7 @@ function 状态名称(状态: string): string {
           <div v-if="!快照" class="态势地图加载">正在读取经营态势…</div>
         </div>
         <div class="态势底部分析">
-          <div class="态势趋势">
-            <div class="态势面板头">
-              <h2>近 30 天商机</h2>
-              <span>金额柱 / 数量</span>
-            </div>
-            <div class="趋势图" @mouseleave="设置趋势悬停(null)">
-              <button
-                v-for="(点, 索引) in 快照?.trend || []"
-                :key="点.date"
-                type="button"
-                class="趋势柱"
-                :style="{
-                  height: `${Math.max(4, (点.opportunityAmount / 趋势最大金额) * 100)}%`,
-                  animationDelay: `${索引 * 18}ms`,
-                }"
-                :title="`${点.date}：${点.opportunityCount} 个商机，${格式金额(点.opportunityAmount)}`"
-                @mouseenter="设置趋势悬停(索引)"
-                @focus="设置趋势悬停(索引)"
-                @blur="设置趋势悬停(null)"
-              >
-                <span v-if="点.opportunityCount" class="趋势柱值">{{ 点.opportunityCount }}</span>
-              </button>
-              <div v-if="趋势悬停点" class="趋势提示" :style="{ left: 趋势悬停位置 }">
-                <small>{{ 趋势悬停点.date }}</small>
-                <strong>{{ 趋势悬停点.opportunityCount }} 个商机</strong>
-                <span>{{ 格式金额(趋势悬停点.opportunityAmount) }}</span>
-              </div>
-            </div>
-            <div class="趋势说明">
-              <span>{{ 快照?.trend[0]?.date?.slice(5) || "—" }}</span>
-              <span
-                >今日新增商机 {{ 快照?.trend.at(-1)?.opportunityCount || 0 }} 个 ·
-                {{ 格式金额(快照?.trend.at(-1)?.opportunityAmount || 0) }}</span
-              >
-              <span>{{ 快照?.trend.at(-1)?.date?.slice(5) || "—" }}</span>
-            </div>
-          </div>
+          <BusinessTrendPanel :快照="快照" />
           <div class="态势区域矩阵">
             <div class="态势面板头">
               <h2>区域经营</h2>
@@ -1206,8 +1153,7 @@ function 状态名称(状态: string): string {
   margin-bottom: 14px;
 }
 .态势指标卡,
-.态势面板,
-.态势趋势 {
+.态势面板 {
   border: 1px solid rgba(70, 155, 196, 0.28);
   background: linear-gradient(145deg, rgba(15, 42, 59, 0.9), rgba(8, 22, 33, 0.92));
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.16);
@@ -1447,6 +1393,10 @@ function 状态名称(状态: string): string {
   width: 100%;
   height: 100%;
 }
+.态势地图画布 :deep(.金属地图容器) {
+  height: 100%;
+  min-height: 0;
+}
 .态势地图加载 {
   position: absolute;
   inset: 0;
@@ -1470,27 +1420,31 @@ function 状态名称(状态: string): string {
   background: #38d1ff;
   box-shadow: 0 0 12px #38d1ff;
 }
-.态势趋势 {
-  padding: 13px 14px;
-  border-radius: 7px;
-}
 .态势底部分析 {
   display: grid;
-  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  grid-template-columns: minmax(0, 1.25fr) minmax(300px, 0.95fr);
   gap: 12px;
   flex: none;
   min-width: 0;
 }
 .态势区域矩阵 {
+  display: flex;
   min-width: 0;
-  padding: 13px 14px;
+  flex-direction: column;
+  padding: 10px 14px;
   border: 1px solid rgba(70, 155, 196, 0.28);
   border-radius: 7px;
   background: linear-gradient(145deg, rgba(15, 42, 59, 0.9), rgba(8, 22, 33, 0.92));
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.16);
 }
+.态势区域矩阵 .态势面板头 {
+  margin-bottom: 10px;
+}
 .区域矩阵表 {
-  max-height: 132px;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
   overflow: auto;
 }
 .区域矩阵头,
@@ -1506,10 +1460,13 @@ function 状态名称(状态: string): string {
   position: sticky;
   z-index: 1;
   top: 0;
+  flex: 0 0 auto;
   color: #7193a8;
   background: #0b2332;
 }
 .区域矩阵行 {
+  flex: 1;
+  min-height: 26px;
   width: 100%;
   border-right: 0;
   border-bottom: 0;
@@ -1539,77 +1496,6 @@ function 状态名称(状态: string): string {
 .区域矩阵头 span:not(:first-child),
 .区域矩阵行 span {
   text-align: right;
-}
-.趋势图 {
-  position: relative;
-  display: flex;
-  align-items: flex-end;
-  gap: 3px;
-  height: 88px;
-  padding: 6px 0 0;
-}
-.趋势柱 {
-  position: relative;
-  flex: 1;
-  min-width: 2px;
-  border: 0;
-  border-radius: 3px 3px 0 0;
-  padding: 0;
-  background: linear-gradient(180deg, #49dcff, #12719b);
-  cursor: pointer;
-  transform-origin: center bottom;
-  animation: 趋势生长 0.65s ease both;
-}
-.趋势柱:hover,
-.趋势柱:focus-visible {
-  background: linear-gradient(180deg, #8cf0ff, #178ab6);
-  outline: none;
-}
-.趋势柱值 {
-  position: absolute;
-  bottom: calc(100% + 2px);
-  left: 50%;
-  padding: 1px 3px;
-  border-radius: 3px;
-  color: #bff4ff;
-  background: rgba(5, 25, 38, 0.82);
-  font-size: 8px;
-  line-height: 1.2;
-  pointer-events: none;
-  transform: translateX(-50%);
-  white-space: nowrap;
-}
-.趋势提示 {
-  position: absolute;
-  z-index: 8;
-  bottom: calc(100% + 9px);
-  display: grid;
-  gap: 1px;
-  min-width: 96px;
-  padding: 6px 9px;
-  border: 1px solid rgba(83, 201, 235, 0.42);
-  border-radius: 6px;
-  color: #dff8ff;
-  background: rgba(5, 24, 36, 0.96);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-  font-size: 10px;
-  pointer-events: none;
-  transform: translateX(-50%);
-  white-space: nowrap;
-}
-.趋势提示 small {
-  color: #7fa4bf;
-}
-.趋势提示 strong {
-  color: #a8efff;
-  font-weight: 600;
-}
-.趋势说明 {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 8px;
-  color: #7293aa;
-  font-size: 10px;
 }
 .态势动态 {
   flex: 1;
@@ -2017,16 +1903,6 @@ function 状态名称(状态: string): string {
     transform: scaleX(1);
   }
 }
-@keyframes 趋势生长 {
-  from {
-    opacity: 0;
-    transform: scaleY(0);
-  }
-  to {
-    opacity: 1;
-    transform: scaleY(1);
-  }
-}
 @keyframes 实时脉冲 {
   0% {
     box-shadow: 0 0 0 0 rgba(75, 227, 255, 0.7);
@@ -2192,7 +2068,6 @@ function 状态名称(状态: string): string {
   .区域矩阵行,
   .态势排行 li,
   .阶段轨道 i,
-  .趋势柱,
   .态势实时状态 i,
   .态势地图画布::after,
   .态势抽屉遮罩,

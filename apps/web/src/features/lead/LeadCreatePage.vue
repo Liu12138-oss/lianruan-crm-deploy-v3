@@ -77,9 +77,9 @@ const 标题 = computed(() => (编辑中.value ? "编辑线索" : "新建线索"
 const 是招投标线索 = computed(() => 表单.线索类型 === "tender");
 const 价值等级自动为高 = computed(() => !编辑中.value || 表单.线索来源 === "vulnerability_scan");
 const 价值等级说明 = computed(() => {
-  if (!编辑中.value) return "手动新建线索固定为高价值，无需人工选择。";
-  if (表单.线索来源 === "vulnerability_scan") return "漏扫来源固定为高价值，不允许降级。";
-  return "批量导入默认中价值；完成首次有效沟通后，可由区管或超管人工调整。";
+  if (!编辑中.value) return "手动新建线索固定为重点机会线索，无需人工选择。";
+  if (表单.线索来源 === "vulnerability_scan") return "漏扫来源固定为重点机会线索，不允许降级。";
+  return "批量导入默认培育跟进线索；完成首次有效沟通后，可由区管或超管人工调整。";
 });
 
 function 生成输入(): Record<string, unknown> {

@@ -34,7 +34,7 @@ describe("态势感知页面隔离和契约", () => {
     expect(页面).not.toContain("本月确认订单金额");
     expect(页面).toContain("渠道成长阶段");
     expect(页面).toContain("区域经营");
-    expect(页面).toContain("近 30 天商机");
+    expect(页面).toContain("BusinessTrendPanel");
     expect(页面).toContain("注册覆盖");
     expect(页面).toContain("有效覆盖");
     expect(页面).toContain("自动滚动事件");
@@ -93,14 +93,41 @@ describe("态势感知页面隔离和契约", () => {
     expect(地图).toContain("指标文本");
   });
 
-  it("下钻按地图口径展示渠道指标，趋势柱悬停显示商机数和金额", async () => {
-    const 页面 = await 读取("src/features/situation-awareness/SituationAwarenessPage.vue");
+  it("下钻按地图口径展示渠道指标，业务趋势悬停显示客户、商机和订单明细", async () => {
+    const [页面, 趋势面板] = await Promise.all([
+      读取("src/features/situation-awareness/SituationAwarenessPage.vue"),
+      读取("src/features/situation-awareness/BusinessTrendPanel.vue"),
+    ]);
     expect(页面).toContain("metric: 地图模式.value");
     expect(页面).toContain("渠道口径文本");
     expect(页面).toContain("优先展示一级渠道");
-    expect(页面).toContain("趋势提示");
-    expect(页面).toContain("趋势悬停点.opportunityCount");
-    expect(页面).toContain("趋势悬停点.opportunityAmount");
+    expect(趋势面板).toContain("趋势提示");
+    expect(趋势面板).toContain("悬停点.opportunityCount");
+    expect(趋势面板).toContain("悬停点.opportunityAmount");
+    expect(趋势面板).toContain("悬停点.orderCount");
+    expect(趋势面板).toContain("悬停点.confirmedOrderAmount");
+  });
+
+  it("业务趋势默认近 12 个月，支持近 30 天、自定义月份和区域下钻筛选", async () => {
+    const 趋势面板 = await 读取("src/features/situation-awareness/BusinessTrendPanel.vue");
+    expect(趋势面板).toContain("业务趋势");
+    expect(趋势面板).toContain("近12个月");
+    expect(趋势面板).toContain("近30天");
+    expect(趋势面板).toContain("客户报备 / 有效商机 / 确认订单");
+    expect(趋势面板).toContain("时间预设");
+    expect(趋势面板).toContain("近3个月");
+    expect(趋势面板).toContain("近6个月");
+    expect(趋势面板).toContain("自定义");
+    expect(趋势面板).toContain("开始月份");
+    expect(趋势面板).toContain("结束月份");
+    expect(趋势面板).toContain("选定大区");
+    expect(趋势面板).toContain("选定省份");
+    expect(趋势面板).toContain("四大区名称");
+    expect(趋势面板).toContain("是否区管锁定");
+    expect(趋势面板).toContain("峰值月份");
+    expect(趋势面板).toContain("读取态势趋势");
+    expect(趋势面板).toContain("padding: 8px 11px");
+    expect(趋势面板).toContain("height: 112px");
   });
 
   it("订单中心累计成交金额与工作台共用成交订单状态", async () => {
@@ -122,10 +149,12 @@ describe("态势感知页面隔离和契约", () => {
     expect(页面).not.toContain("联系电话");
   });
 
-  it("三列按顶部对齐，排行榜和区域表在卡片内滚动，避免中部空白", async () => {
+  it("三列按顶部对齐，地图自适应容器，区域表填满面板并保持滚动", async () => {
     const 页面 = await 读取("src/features/situation-awareness/SituationAwarenessPage.vue");
     expect(页面).toContain("align-items: start");
-    expect(页面).toContain("max-height: 132px");
+    expect(页面).toContain(".态势地图画布 :deep(.金属地图容器)");
+    expect(页面).toContain("min-height: 26px");
+    expect(页面).not.toContain("max-height: 132px");
     expect(页面).toContain("height: 370px");
     expect(页面).toContain("TOP 10 · 滚动");
     expect(页面).not.toContain("margin-top: auto");
@@ -143,6 +172,7 @@ describe("态势感知页面隔离和契约", () => {
   it("只读接口路径和分页参数保持稳定", async () => {
     const 客户端 = await 读取("src/api/situation-awareness-client.ts");
     expect(客户端).toContain("/api/stage9/situation-awareness");
+    expect(客户端).toContain("/api/stage9/situation-awareness/trend");
     expect(客户端).toContain("/api/stage9/situation-awareness/events");
     expect(客户端).toContain("/api/stage9/situation-awareness/drilldown");
     expect(客户端).not.toContain("/api/stage9/situation-awareness/risks");

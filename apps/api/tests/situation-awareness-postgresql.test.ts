@@ -69,6 +69,76 @@ describe("态势感知 PostgreSQL 只读聚合", () => {
     expect(快照.regions.every((项) => typeof 项.bigRegion === "string")).toBe(true);
   });
 
+  it("能读取连续月份的客户、商机和订单趋势，并保持汇总一致", async () => {
+    const 超级管理员 = {
+      username: "admin",
+      displayName: "联软科技超级管理员",
+      roleName: "超级管理员",
+    };
+    const 趋势 = await 态势服务.读取趋势(超级管理员, {
+      startMonth: "2026-01",
+      endMonth: "2026-03",
+      scopeType: "province",
+      scopeName: "山东省",
+    });
+    expect(趋势.scope).toEqual({ type: "province", name: "山东省" });
+    expect(趋势.startMonth).toBe("2026-01");
+    expect(趋势.endMonth).toBe("2026-03");
+    expect(趋势.points.map((点) => 点.month)).toEqual(["2026-01", "2026-02", "2026-03"]);
+    expect(
+      趋势.points.every(
+        (点) =>
+          点.customerCount >= 0 &&
+          点.opportunityCount >= 0 &&
+          点.opportunityAmount >= 0 &&
+          点.orderCount >= 0 &&
+          点.confirmedOrderAmount >= 0,
+      ),
+    ).toBe(true);
+    expect(趋势.summary.customerCount).toBe(
+      趋势.points.reduce((合计, 点) => 合计 + 点.customerCount, 0),
+    );
+    expect(趋势.summary.opportunityCount).toBe(
+      趋势.points.reduce((合计, 点) => 合计 + 点.opportunityCount, 0),
+    );
+    expect(趋势.summary.orderCount).toBe(趋势.points.reduce((合计, 点) => 合计 + 点.orderCount, 0));
+    expect(趋势.summary.opportunityAmount).toBeCloseTo(
+      趋势.points.reduce((合计, 点) => 合计 + 点.opportunityAmount, 0),
+      2,
+    );
+    expect(趋势.summary.confirmedOrderAmount).toBeCloseTo(
+      趋势.points.reduce((合计, 点) => 合计 + 点.confirmedOrderAmount, 0),
+      2,
+    );
+  });
+
+  it("区管只能查看本区域趋势，不能越权查看全国或其他省份", async () => {
+    const 本区域 = await 态势服务.读取趋势(用户, {
+      startMonth: "2026-01",
+      endMonth: "2026-12",
+    });
+    expect(本区域.scope.type).toBe("region");
+    expect(本区域.scope.name).toBeTruthy();
+    expect(本区域.points).toHaveLength(12);
+
+    await expect(
+      态势服务.读取趋势(用户, {
+        startMonth: "2026-01",
+        endMonth: "2026-12",
+        scopeType: "national",
+        scopeName: "全国",
+      }),
+    ).rejects.toMatchObject({ code: "V3_SITUATION_TREND_FORBIDDEN" });
+    await expect(
+      态势服务.读取趋势(用户, {
+        startMonth: "2026-01",
+        endMonth: "2026-12",
+        scopeType: "province",
+        scopeName: "江苏省",
+      }),
+    ).rejects.toMatchObject({ code: "V3_SITUATION_TREND_FORBIDDEN" });
+  });
+
   it("商机和累计成交指标与当前账号业务列表使用同一口径", async () => {
     const [快照, 商机结果, 订单结果] = await Promise.all([
       态势服务.读取快照(用户),
@@ -157,7 +227,11 @@ describe("态势感知 PostgreSQL 只读聚合", () => {
         原始.stageName,
         项.状态名称,
       ]
-        .map((值) => String(值 || "").trim().toLowerCase())
+        .map((值) =>
+          String(值 || "")
+            .trim()
+            .toLowerCase(),
+        )
         .filter(Boolean)
         .join(" ");
       return !终止文本.test(阶段文本);

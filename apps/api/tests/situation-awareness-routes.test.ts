@@ -42,6 +42,21 @@ const 快照 = {
 
 function 创建假服务() {
   const 读取快照 = vi.fn(async () => 快照);
+  const 读取趋势 = vi.fn(async () => ({
+    scope: { type: "national" as const, name: "全国" },
+    startMonth: "2026-01",
+    endMonth: "2026-12",
+    dataAsOf: "2026-12-04T00:00:00.000Z",
+    points: [],
+    summary: {
+      customerCount: 0,
+      opportunityCount: 0,
+      opportunityAmount: 0,
+      orderCount: 0,
+      confirmedOrderAmount: 0,
+      peakMonth: "",
+    },
+  }));
   const 读取事件 = vi.fn(async () => ({
     items: [],
     nextCursor: null,
@@ -73,11 +88,12 @@ function 创建假服务() {
   }));
   const service = {
     读取快照,
+    读取趋势,
     读取事件,
     读取下钻,
     close: vi.fn(async () => undefined),
   } satisfies 态势感知服务;
-  return { service, 读取快照, 读取事件, 读取下钻 };
+  return { service, 读取快照, 读取趋势, 读取事件, 读取下钻 };
 }
 
 describe("态势感知只读接口", () => {
@@ -153,8 +169,49 @@ describe("态势感知只读接口", () => {
     expect(非法口径.body.error.message).toContain("地图口径不合法");
   });
 
+  it("业务趋势会把月份和区域范围传入服务层，并拒绝非法参数", async () => {
+    const { service, 读取趋势 } = 创建假服务();
+    const app = 创建应用({ env: 环境, situationService: service });
+    await request(app)
+      .get(
+        "/api/stage9/situation-awareness/trend?operatorId=test_user&startMonth=2026-01&endMonth=2026-12&scopeType=bigRegion&scopeName=大北区",
+      )
+      .expect(200);
+    expect(读取趋势).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        startMonth: "2026-01",
+        endMonth: "2026-12",
+        scopeType: "bigRegion",
+        scopeName: "大北区",
+      }),
+    );
+
+    const 非法月份 = await request(app).get(
+      "/api/stage9/situation-awareness/trend?operatorId=test_user&startMonth=2026-13",
+    );
+    expect(非法月份.status).toBe(400);
+    expect(非法月份.body.error.message).toContain("格式不正确");
+
+    const 倒置月份 = await request(app).get(
+      "/api/stage9/situation-awareness/trend?operatorId=test_user&startMonth=2026-12&endMonth=2026-01",
+    );
+    expect(倒置月份.status).toBe(400);
+    expect(倒置月份.body.error.message).toContain("开始月份不能晚于结束月份");
+
+    const 非法层级 = await request(app).get(
+      "/api/stage9/situation-awareness/trend?operatorId=test_user&scopeType=city&scopeName=深圳",
+    );
+    expect(非法层级.status).toBe(400);
+
+    const 缺少范围 = await request(app).get(
+      "/api/stage9/situation-awareness/trend?operatorId=test_user&scopeType=province",
+    );
+    expect(缺少范围.status).toBe(400);
+  });
+
   it("未登录请求不会进入态势感知服务", async () => {
-    const { service, 读取快照 } = 创建假服务();
+    const { service, 读取快照, 读取趋势 } = 创建假服务();
     const app = 创建应用({
       env: 创建测试环境变量({
         V3_SITUATION_AWARENESS_ENABLED: "true",
@@ -166,5 +223,8 @@ describe("态势感知只读接口", () => {
     const res = await request(app).get("/api/stage9/situation-awareness");
     expect(res.status).toBe(401);
     expect(读取快照).not.toHaveBeenCalled();
+    const 趋势响应 = await request(app).get("/api/stage9/situation-awareness/trend");
+    expect(趋势响应.status).toBe(401);
+    expect(读取趋势).not.toHaveBeenCalled();
   });
 });

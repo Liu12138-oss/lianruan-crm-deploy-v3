@@ -33,7 +33,9 @@ describe("列表顶部指标口径", () => {
     expect(线索页).toContain("共 {{ 总条数 }} 条（{{ 当前标签 }}）");
     expect(线索页).toContain("交叉统计，不参与合计");
     expect(线索页).toContain("手动新建和漏扫来源");
-    expect(线索页).toContain("批量导入默认中价值");
+    expect(线索页).toContain("重点机会线索");
+    expect(线索页).toContain("培育跟进线索");
+    expect(线索页).toContain("批量导入默认培育跟进线索");
     expect(线索页).not.toContain("价值等级规则待确定");
   });
 

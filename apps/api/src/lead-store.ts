@@ -47,9 +47,9 @@ export const 线索来源名称: Record<string, string> = {
 
 export const 线索价值等级名称: Record<string, string> = {
   unrated: "待定",
-  high: "高价值",
-  medium: "中价值",
-  low: "低价值",
+  high: "重点机会线索",
+  medium: "培育跟进线索",
+  low: "潜在储备线索",
 };
 
 export type 线索导入模式 = "standard" | "tender";
@@ -2454,12 +2454,21 @@ function 解析线索字段(
     unrated: "unrated",
     高: "high",
     高价值: "high",
+    高价值线索: "high",
+    重点机会: "high",
+    重点机会线索: "high",
     high: "high",
     中: "medium",
     中价值: "medium",
+    中价值线索: "medium",
+    培育跟进: "medium",
+    培育跟进线索: "medium",
     medium: "medium",
     低: "low",
     低价值: "low",
+    低价值线索: "low",
+    潜在储备: "low",
+    潜在储备线索: "low",
     low: "low",
   };
   const 价值等级 = 价值等级别名[价值等级原始值] || "";

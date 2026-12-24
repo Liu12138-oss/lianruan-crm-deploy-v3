@@ -9,6 +9,7 @@ import {
   标准省份全称,
   确定渠道省份,
   解析主要服务城市,
+  解析区域省份规则,
   读取省份简称,
   type 阶段代码,
 } from "./regional-overview.js";
@@ -90,10 +91,47 @@ export interface 区域摘要 {
 export interface 趋势点 {
   date: string;
   confirmedOrderAmount: number;
+  orderCount: number;
   opportunityAmount: number;
   leadCount: number;
   registrationCount: number;
   opportunityCount: number;
+}
+
+export type 趋势范围类型 = "national" | "bigRegion" | "province" | "region";
+
+export interface 业务趋势点 {
+  month: string;
+  customerCount: number;
+  opportunityCount: number;
+  opportunityAmount: number;
+  orderCount: number;
+  confirmedOrderAmount: number;
+}
+
+export interface 业务趋势汇总 {
+  customerCount: number;
+  opportunityCount: number;
+  opportunityAmount: number;
+  orderCount: number;
+  confirmedOrderAmount: number;
+  peakMonth: string;
+}
+
+export interface 业务趋势结果 {
+  scope: { type: 趋势范围类型; name: string };
+  startMonth: string;
+  endMonth: string;
+  dataAsOf: string;
+  points: 业务趋势点[];
+  summary: 业务趋势汇总;
+}
+
+export interface 业务趋势查询参数 {
+  startMonth?: string;
+  endMonth?: string;
+  scopeType?: 趋势范围类型;
+  scopeName?: string;
 }
 
 export interface 排行项 {
@@ -217,6 +255,7 @@ export interface 下钻结果 {
 
 export interface 态势感知服务 {
   读取快照(用户: 当前业务用户 | null): Promise<态势快照>;
+  读取趋势(用户: 当前业务用户 | null, 参数?: 业务趋势查询参数): Promise<业务趋势结果>;
   读取事件(用户: 当前业务用户 | null, 参数: { cursor?: string; limit?: number }): Promise<事件结果>;
   读取下钻(
     用户: 当前业务用户 | null,
@@ -248,6 +287,26 @@ interface 事件查询行 {
   occurred_at: Date | string;
 }
 
+interface 趋势月份区间 {
+  startMonth: string;
+  endMonth: string;
+  endNextMonth: string;
+}
+
+interface 趋势渠道行 {
+  id: string;
+  region: string;
+  big_region_name: string;
+  city: string;
+  service_area: string;
+}
+
+interface 趋势范围解析结果 {
+  type: 趋势范围类型;
+  name: string;
+  partnerIds: string[] | null;
+}
+
 interface 商机聚合 {
   count: number;
   amount: number;
@@ -267,6 +326,7 @@ interface 订单聚合 {
 const 快照缓存毫秒 = 30_000;
 const 最大事件条数 = 100;
 const 默认总部信息: 总部信息 = { name: "联软总部", province: "广东省", city: "深圳市" };
+const 态势标准大区 = ["大东区", "大南区", "大北区", "大西区"] as const;
 export function 创建态势感知服务(参数: {
   databaseUrl: string;
   businessService: 业务数据服务;
@@ -304,6 +364,19 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
       });
     this.进行中快照.set(缓存键, 请求);
     return 请求;
+  }
+
+  public async 读取趋势(
+    用户: 当前业务用户 | null,
+    参数: 业务趋势查询参数 = {},
+  ): Promise<业务趋势结果> {
+    const 上下文 = await this.读取上下文(用户);
+    const 月份 = 解析趋势月份区间(参数.startMonth, 参数.endMonth);
+    if (!参数.scopeType && 参数.scopeName?.trim()) {
+      throw new 应用错误("V3_SITUATION_TREND_INVALID", "缺少趋势区域层级。", 400);
+    }
+    const 范围 = await this.解析趋势范围(上下文, 参数.scopeType, 参数.scopeName);
+    return this.查询业务趋势(月份, 范围);
   }
 
   public async 读取事件(
@@ -850,11 +923,231 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
     return { count: 0, amount, provinces: 省份, regions: 区域 };
   }
 
+  private async 解析趋势范围(
+    上下文: 业务用户上下文,
+    请求类型?: 趋势范围类型,
+    请求名称?: string,
+  ): Promise<趋势范围解析结果> {
+    const 名称 = (请求名称 || "").trim();
+    const 类型 = 请求类型 || (上下文.roleCode === "superadmin" ? "national" : "region");
+
+    if (上下文.roleCode === "superadmin") {
+      if (类型 === "national") {
+        if (名称 && 名称 !== "全国") {
+          throw new 应用错误("V3_SITUATION_TREND_INVALID", "全国范围名称不合法。", 400);
+        }
+        return { type: "national", name: "全国", partnerIds: null };
+      }
+      if (类型 === "bigRegion") {
+        if (!名称 || !(态势标准大区 as readonly string[]).includes(名称)) {
+          throw new 应用错误("V3_SITUATION_TREND_INVALID", "大区范围不合法。", 400);
+        }
+        const 渠道 = await this.查询趋势渠道(上下文);
+        return {
+          type: "bigRegion",
+          name: 名称,
+          partnerIds: 渠道.filter((行) => 行.big_region_name === 名称).map((行) => 行.id),
+        };
+      }
+      if (类型 === "province") {
+        if (!名称 || !(标准省份全称 as readonly string[]).includes(名称)) {
+          throw new 应用错误("V3_SITUATION_TREND_INVALID", "省份范围不合法。", 400);
+        }
+        const 渠道 = await this.查询趋势渠道(上下文);
+        return {
+          type: "province",
+          name: 名称,
+          partnerIds: 渠道
+            .filter((行) => 确定渠道省份(行.region, 行.city, 行.service_area) === 名称)
+            .map((行) => 行.id),
+        };
+      }
+      throw new 应用错误("V3_SITUATION_TREND_INVALID", "超管趋势范围只支持全国、大区或省份。", 400);
+    }
+
+    const 本区域 = 上下文.regionName.trim();
+    if (!本区域) {
+      throw new 应用错误(
+        "V3_SITUATION_SCOPE_REQUIRED",
+        "当前区域管理员缺少正式辖区名称，请先完善组织与数据范围。",
+        403,
+      );
+    }
+    if (类型 === "region") {
+      if (名称 && 名称 !== 本区域) {
+        throw new 应用错误("V3_SITUATION_TREND_FORBIDDEN", "当前账号只能查看本区域趋势。", 403);
+      }
+      const 渠道 = await this.查询趋势渠道(上下文);
+      return { type: "region", name: 本区域, partnerIds: 渠道.map((行) => 行.id) };
+    }
+    if (类型 === "province") {
+      const 渠道 = await this.查询趋势渠道(上下文);
+      const 允许省份 = new Set<string>(解析区域省份规则(本区域)?.省份列表 || []);
+      for (const 行 of 渠道) {
+        const 省份 = 确定渠道省份(行.region, 行.city, 行.service_area);
+        if (省份) 允许省份.add(省份);
+      }
+      if (!名称 || !允许省份.has(名称)) {
+        throw new 应用错误("V3_SITUATION_TREND_FORBIDDEN", "省份不在当前账号范围内。", 403);
+      }
+      return {
+        type: "province",
+        name: 名称,
+        partnerIds: 渠道
+          .filter((行) => 确定渠道省份(行.region, 行.city, 行.service_area) === 名称)
+          .map((行) => 行.id),
+      };
+    }
+    throw new 应用错误(
+      "V3_SITUATION_TREND_FORBIDDEN",
+      "区管账号只能查看本区域及下属省份趋势。",
+      403,
+    );
+  }
+
+  private async 查询趋势渠道(上下文: 业务用户上下文): Promise<趋势渠道行[]> {
+    const 范围 = 创建范围条件(上下文, "p", 1);
+    const 结果 = await this.pool.query<趋势渠道行>(
+      `
+      SELECT p.id::text AS id,
+             COALESCE(NULLIF(reg.region_name, ''), NULLIF(p.extra_json->>'region', ''), '') AS region,
+             COALESCE(
+               CASE WHEN reg.region_level = 'big_region' THEN reg.region_name END,
+               NULLIF(big_reg.region_name, ''),
+               NULLIF(p.extra_json->>'bigRegion', ''),
+               ''
+             ) AS big_region_name,
+             COALESCE(NULLIF(p.city_name, ''), NULLIF(p.extra_json->>'city', ''), '') AS city,
+             COALESCE(NULLIF(${服务区域SQL("p")}, ''), '') AS service_area
+        FROM channel.partners p
+        LEFT JOIN org.regions reg ON reg.id = p.region_id
+        LEFT JOIN org.regions big_reg
+          ON big_reg.id = reg.parent_region_id
+         AND big_reg.region_level = 'big_region'
+       WHERE (${范围.sql})
+      `,
+      范围.params,
+    );
+    return 结果.rows;
+  }
+
+  private async 查询业务趋势(月份: 趋势月份区间, 范围: 趋势范围解析结果): Promise<业务趋势结果> {
+    const 范围条件 = 创建趋势范围条件(范围, 3);
+    const 参数 = [月份.startMonth, 月份.endNextMonth, ...范围条件.params];
+    const [客户结果, 商机结果, 订单结果] = await Promise.all([
+      this.pool.query<{ month: string; count: number }>(
+        `
+        SELECT to_char(r.created_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM') AS month,
+               COUNT(*)::int AS count
+          FROM crm.registrations r
+          JOIN channel.partners p ON p.id = r.partner_id
+         WHERE p.status_code <> 'archived'
+           AND r.deleted_at IS NULL
+           AND r.created_at >= ($1::text || '-01')::timestamp AT TIME ZONE 'Asia/Shanghai'
+           AND r.created_at < ($2::text || '-01')::timestamp AT TIME ZONE 'Asia/Shanghai'
+           AND (${范围条件.sql})
+         GROUP BY month
+        `,
+        参数,
+      ),
+      this.pool.query<{ month: string; count: number; amount: string }>(
+        `
+        SELECT to_char(o.created_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM') AS month,
+               COUNT(*)::int AS count,
+               COALESCE(SUM(o.expected_amount), 0)::text AS amount
+          FROM crm.opportunities o
+          LEFT JOIN channel.partners p ON p.id = o.partner_id
+         WHERE o.deleted_at IS NULL
+           AND ${有效商机条件()}
+           AND o.created_at >= ($1::text || '-01')::timestamp AT TIME ZONE 'Asia/Shanghai'
+           AND o.created_at < ($2::text || '-01')::timestamp AT TIME ZONE 'Asia/Shanghai'
+           AND (${范围条件.sql})
+         GROUP BY month
+        `,
+        参数,
+      ),
+      this.pool.query<{ month: string; count: number; amount: string }>(
+        `
+        SELECT to_char(订单.confirmed_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM') AS month,
+               COUNT(*)::int AS count,
+               COALESCE(SUM(订单.total_amount), 0)::text AS amount
+          FROM (
+            SELECT o.total_amount,
+                   COALESCE((
+                     SELECT MIN(h.changed_at)
+                       FROM crm.order_status_history h
+                      WHERE h.order_id = o.id
+                        AND h.to_status_code IN ('confirmed','processing','shipped','completed')
+                   ), o.updated_at, o.created_at) AS confirmed_at
+              FROM crm.orders o
+              LEFT JOIN channel.partners p ON p.id = o.partner_id
+              ${创建订单展示状态连接()}
+             WHERE o.deleted_at IS NULL
+               AND legacy.display_status IN ('confirmed','processing','shipped','completed')
+               AND (${范围条件.sql})
+          ) 订单
+         WHERE 订单.confirmed_at >= ($1::text || '-01')::timestamp AT TIME ZONE 'Asia/Shanghai'
+           AND 订单.confirmed_at < ($2::text || '-01')::timestamp AT TIME ZONE 'Asia/Shanghai'
+         GROUP BY month
+        `,
+        参数,
+      ),
+    ]);
+
+    const 客户表 = new Map(客户结果.rows.map((行) => [行.month, Number(行.count || 0)]));
+    const 商机表 = new Map(
+      商机结果.rows.map((行) => [
+        行.month,
+        { count: Number(行.count || 0), amount: 数值(行.amount) },
+      ]),
+    );
+    const 订单表 = new Map(
+      订单结果.rows.map((行) => [
+        行.month,
+        { count: Number(行.count || 0), amount: 数值(行.amount) },
+      ]),
+    );
+    const points = 创建月份序列(月份.startMonth, 月份.endMonth).map((month) => ({
+      month,
+      customerCount: 客户表.get(month) || 0,
+      opportunityCount: 商机表.get(month)?.count || 0,
+      opportunityAmount: 商机表.get(month)?.amount || 0,
+      orderCount: 订单表.get(month)?.count || 0,
+      confirmedOrderAmount: 订单表.get(month)?.amount || 0,
+    }));
+    let 峰值月份 = "";
+    let 峰值数量 = 0;
+    for (const 点 of points) {
+      const 数量 = 点.customerCount + 点.opportunityCount + 点.orderCount;
+      if (数量 > 峰值数量) {
+        峰值月份 = 点.month;
+        峰值数量 = 数量;
+      }
+    }
+    return {
+      scope: { type: 范围.type, name: 范围.name },
+      startMonth: 月份.startMonth,
+      endMonth: 月份.endMonth,
+      dataAsOf: new Date().toISOString(),
+      points,
+      summary: {
+        customerCount: points.reduce((合计, 点) => 合计 + 点.customerCount, 0),
+        opportunityCount: points.reduce((合计, 点) => 合计 + 点.opportunityCount, 0),
+        opportunityAmount: 两位小数(points.reduce((合计, 点) => 合计 + 点.opportunityAmount, 0)),
+        orderCount: points.reduce((合计, 点) => 合计 + 点.orderCount, 0),
+        confirmedOrderAmount: 两位小数(
+          points.reduce((合计, 点) => 合计 + 点.confirmedOrderAmount, 0),
+        ),
+        peakMonth: 峰值月份,
+      },
+    };
+  }
+
   private async 查询趋势(上下文: 业务用户上下文): Promise<趋势点[]> {
     const 范围 = 创建范围条件(上下文, "p", 1);
     const 商机范围 = 创建商机范围条件(上下文, 1);
     const [订单, 线索, 报备, 商机] = await Promise.all([
-      this.pool.query<{ day: string; amount: string }>(
+      this.pool.query<{ day: string; count: number; amount: string }>(
         `
         SELECT to_char(COALESCE((
                  SELECT MIN(h.changed_at)
@@ -862,6 +1155,7 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
                   WHERE h.order_id = o.id
                     AND h.to_status_code IN ('confirmed','processing','shipped','completed')
                ), o.updated_at, o.created_at) AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD') AS day,
+               COUNT(*)::int AS count,
                COALESCE(SUM(o.total_amount), 0)::text AS amount
           FROM crm.orders o
           LEFT JOIN channel.partners p ON p.id = o.partner_id
@@ -925,7 +1219,9 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
         商机范围.params,
       ),
     ]);
-    const 订单表 = new Map(订单.rows.map((行) => [行.day, 数值(行.amount)]));
+    const 订单表 = new Map(
+      订单.rows.map((行) => [行.day, { count: Number(行.count || 0), amount: 数值(行.amount) }]),
+    );
     const 线索表 = new Map(线索.rows.map((行) => [行.day, Number(行.count)]));
     const 报备表 = new Map(报备.rows.map((行) => [行.day, Number(行.count)]));
     const 商机表 = new Map(
@@ -933,7 +1229,8 @@ class PostgreSQL态势感知服务 implements 态势感知服务 {
     );
     return 创建近三十日日期().map((date) => ({
       date,
-      confirmedOrderAmount: 订单表.get(date) || 0,
+      confirmedOrderAmount: 订单表.get(date)?.amount || 0,
+      orderCount: 订单表.get(date)?.count || 0,
       leadCount: 线索表.get(date) || 0,
       registrationCount: 报备表.get(date) || 0,
       opportunityCount: 商机表.get(date)?.count || 0,
@@ -1556,6 +1853,68 @@ function 两位小数(value: number): number {
 
 function 四位小数(value: number): number {
   return Math.round(value * 10000) / 10000;
+}
+
+function 创建趋势范围条件(范围: 趋势范围解析结果, 起始序号: number): 范围条件 {
+  if (范围.partnerIds === null) return { sql: "TRUE", params: [] };
+  if (!范围.partnerIds.length) return { sql: "FALSE", params: [] };
+  return { sql: `p.id = ANY($${起始序号}::uuid[])`, params: [范围.partnerIds] };
+}
+
+function 解析趋势月份区间(startMonth?: string, endMonth?: string): 趋势月份区间 {
+  const 结束月份 = (endMonth || 当前月份文本()).trim();
+  校验趋势月份(结束月份, "结束月份");
+  const 开始月份 = (startMonth || 月份偏移(结束月份, -11)).trim();
+  校验趋势月份(开始月份, "开始月份");
+  if (开始月份 > 结束月份) {
+    throw new 应用错误("V3_SITUATION_TREND_INVALID", "开始月份不能晚于结束月份。", 400);
+  }
+  return {
+    startMonth: 开始月份,
+    endMonth: 结束月份,
+    endNextMonth: 月份偏移(结束月份, 1),
+  };
+}
+
+function 校验趋势月份(value: string, 字段: string): void {
+  if (!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(value)) {
+    throw new 应用错误("V3_SITUATION_TREND_INVALID", `${字段}格式不正确，请使用 YYYY-MM。`, 400);
+  }
+  const 年份 = Number(value.slice(0, 4));
+  if (年份 < 2000 || 年份 > 2100) {
+    throw new 应用错误("V3_SITUATION_TREND_INVALID", `${字段}超出允许范围。`, 400);
+  }
+}
+
+function 月份偏移(month: string, delta: number): string {
+  const [年份文本, 月份文本] = month.split("-");
+  const 年份 = Number(年份文本 || 0);
+  const 月份 = Number(月份文本 || 1);
+  const 总月数 = 年份 * 12 + (月份 - 1) + delta;
+  const 新年份 = Math.floor(总月数 / 12);
+  const 新月份 = (总月数 % 12) + 1;
+  return `${String(新年份).padStart(4, "0")}-${String(新月份).padStart(2, "0")}`;
+}
+
+function 创建月份序列(startMonth: string, endMonth: string): string[] {
+  const 月份列表: string[] = [];
+  let 当前月份 = startMonth;
+  while (当前月份 <= endMonth) {
+    月份列表.push(当前月份);
+    当前月份 = 月份偏移(当前月份, 1);
+  }
+  return 月份列表;
+}
+
+function 当前月份文本(): string {
+  const 部分 = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+  }).formatToParts(new Date());
+  const 年 = 部分.find((项) => 项.type === "year")?.value || "1970";
+  const 月 = 部分.find((项) => 项.type === "month")?.value || "01";
+  return `${年}-${月}`;
 }
 
 function 当前年(): number {
