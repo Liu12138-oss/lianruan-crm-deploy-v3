@@ -1,12 +1,28 @@
 # AI 接手会话记录
 
-> 最后更新：2026-12-04（Asia/Shanghai）
+> 最后更新：2026-12-24（Asia/Shanghai）
 > 会话线程：`01a11954-3564-7ba0-bf8f-5db6972bbbe4`  
 > 仓库：`/Users/liu/Documents/Codex/lianruan-crm-deploy-v3`  
 > 当前分支：`codex/customer-lifecycle-warranty-20261019`  
-> 当前 HEAD：`dd18844`（工作区存在历史未提交改动）
+> 当前代码提交：`e3eca03`，已同步 GitHub 当前分支
 
 本文是跨会话、跨 AI 的总交接入口。下次接手时必须先读本文件，再读文末列出的专题交接包。不要只根据历史聊天摘要行动，也不要假设工作区是干净的。
+
+## 最新接手状态（2026-12-24 测试/生产/GitHub：态势感知业务趋势、布局修复与线索价值等级文案）
+
+| 项目           | 当前事实                                                                                                                                                                                                                    |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 环境边界       | 测试 `http://10.9.86.66`、生产 `http://10.20.3.10` 均已更新；本轮无数据库迁移，未修改业务表数据                                                                                                                             |
+| 功能范围       | 态势感知新增“业务趋势”（近 12 个月/近 30 天、自定义月份、全国→大区→省份、区管锁定本区域）；修复小屏地图遮挡并让区域经营表填满；线索价值等级文案改为重点机会线索、培育跟进线索、潜在储备线索                                 |
+| 测试版本       | API-1/2、Nginx 均为 `3.0.0-stage10.20261224-situation-lead-test-r2`；迁移数保持 104                                                                                                                                         |
+| 测试发布与备份 | 发布目录 `/opt/lianruan-crm-v3/releases/situation-lead-test-r2-20261224`；备份 `/opt/lianruan-crm-v3/backups/local/situation-lead-test-r2-20261224-171355`                                                                  |
+| 生产版本       | API-1/2、Nginx 均为 `3.0.0-stage10.20261224-situation-lead-prod-r1`；迁移数保持 100，未执行内部 CRM 迁移 `056–058`                                                                                                          |
+| 生产发布与备份 | 发布目录 `/opt/lianruan-crm-v3/releases/situation-lead-prod-r1-20261224`；备份 `/opt/lianruan-crm-v3/backups/local/situation-lead-prod-r1-20261224-170950`                                                                  |
+| 生产构建边界   | API 仅覆盖 `situation-awareness.js`、`situation-awareness-routes.js`、`lead-store.js`；Nginx 使用生产专用前端构建，未带入内部 CRM 与商机审批代码                                                                            |
+| 实测结论       | 生产 1912×964 下地图内部 419px、趋势面板 241px，地图无遮挡且区域面板无空白；趋势接口全国 200、有效商机 179 条/14,310,224 元；线索三档新文案全部生效；控制台错误 0，API/Nginx 错误日志 0；发布前后业务计数一致               |
+| 本地验证       | API/Web 类型检查、全工作区构建通过；相关 API 测试与 Web 测试通过；变更文件 Prettier、`git diff --check` 通过                                                                                                                |
+| Git 状态       | 代码提交 `e3eca03`，已推送至 `codex/customer-lifecycle-warranty-20261019` 远端                                                                                                                                              |
+| 回退方式       | 生产恢复备份中 `compose/.env`、`docker-compose.yml`、`config/v3.env`，重建 API-1/2、Nginx 即可回到 `channel-cooperation-prod-r3`；测试恢复备份配置重建 API-1/2、Nginx 即可回到 `lead-wording-test-r1`；本轮无数据库回滚步骤 |
 
 ## 最新接手状态（2026-12-24 测试/生产/GitHub：渠道商合作状态、期限与名称维护）
 

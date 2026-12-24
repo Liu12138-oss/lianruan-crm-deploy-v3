@@ -43,11 +43,14 @@
 
 - 测试环境版本：`3.0.0-stage10.20261224-situation-trend-test-r1`。
 - 测试环境 Nginx 布局版本：`3.0.0-stage10.20261224-situation-trend-ui-test-r2`（API 保持 r1）。
-- 测试环境统一版本：`3.0.0-stage10.20261224-lead-wording-test-r1`（含业务趋势、布局修复与线索价值等级文案）。
+- 测试环境最终版本：`3.0.0-stage10.20261224-situation-lead-test-r2`（含业务趋势、布局修复与线索价值等级文案）。
 - 测试发布目录：`/opt/lianruan-crm-v3/releases/situation-business-trend-test-r1-20261224-v2`。
 - 测试备份目录：`/opt/lianruan-crm-v3/backups/local/situation-business-trend-test-r1-20261224-161554`。
+- 测试环境最终发布目录：`/opt/lianruan-crm-v3/releases/situation-lead-test-r2-20261224`。
+- 测试环境最终备份目录：`/opt/lianruan-crm-v3/backups/local/situation-lead-test-r2-20261224-171355`。
 - 测试环境迁移数保持 104，本轮无新增迁移。
 - 生产环境版本：API-1/2、Nginx 均为 `3.0.0-stage10.20261224-situation-lead-prod-r1`。
 - 生产发布目录：`/opt/lianruan-crm-v3/releases/situation-lead-prod-r1-20261224`。
 - 生产备份目录：`/opt/lianruan-crm-v3/backups/local/situation-lead-prod-r1-20261224-170950`。
 - 生产环境仅覆盖 `situation-awareness.js`、`situation-awareness-routes.js`、`lead-store.js` 及生产专用前端资源，未带入内部 CRM 与商机审批代码；迁移数保持 100。
+- Git 提交：`e3eca03`，已推送至当前分支 `codex/customer-lifecycle-warranty-20261019`。
