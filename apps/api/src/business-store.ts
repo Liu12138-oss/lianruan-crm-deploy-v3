@@ -23,9 +23,9 @@ import { 写入商机内部Crm同步记录, 确保客户内部Crm同步记录 } 
 import {
   商机阶段名称,
   商机阶段落库编码,
+  有效商机条件,
   校验商机阶段推进,
   规范商机阶段,
-  有效商机条件,
 } from "./opportunity-stage.js";
 import {
   应用报价价格调整,
@@ -3255,6 +3255,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       const 客户写入 = await 创建报备客户(client, 客户名称, 输入, 用户);
       const customerId = 客户写入.customerId;
       let 归属 = await 解析业务归属(client, 输入, 上下文);
+      await 校验渠道可新增业务(client, [归属.partnerId]);
       const 区管销售编号 = 读取区管销售编号(输入);
       const 区管销售 = 同时报备商机
         ? await 校验区管销售账号(client, 区管销售编号, 归属.regionId)
@@ -5170,6 +5171,11 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         ownerUserId: 报备?.owner_user_id || null,
         regionId: 报备?.region_id || null,
       });
+      await 校验渠道可新增业务(client, [
+        归属.partnerId,
+        归属.primaryPartnerId,
+        归属.secondaryPartnerId,
+      ]);
       const 区管销售编号 = 读取区管销售编号(输入);
       const 区管销售 = await 校验区管销售账号(client, 区管销售编号, 归属.regionId);
       const 是渠道提交 = 是否渠道业务角色(上下文);
@@ -6634,6 +6640,11 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           409,
         );
       }
+      const 报价渠道编号 = [商机?.partner_id];
+      if (!商机 && 是否渠道业务角色(当前用户上下文)) {
+        报价渠道编号.push(...(当前用户上下文?.partnerIds || []));
+      }
+      await 校验渠道可新增业务(client, 报价渠道编号);
       const 试算 = await this.试算报价(输入, 用户, { 应用价格调整: false });
       const 报价类型 = 解析报价类型(
         读取文本(输入, ["quoteTypeCode", "quoteType", "报价类型"], "channel_distribution"),
@@ -6999,6 +7010,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
         FROM channel.partners p
         LEFT JOIN org.regions reg ON reg.id = p.region_id
         WHERE p.status_code = 'active'
+          AND p.cooperation_status_code = 'active'
           AND (p.id::text = $1 OR p.v2_source_id = $1 OR p.partner_code = $1)
         LIMIT 1
         `,
@@ -7165,10 +7177,12 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
           AND rel.relation_code = 'primary_secondary'
           AND rel.ended_at IS NULL
           AND parent.status_code = 'active'
+          AND parent.cooperation_status_code = 'active'
         ORDER BY rel.started_at DESC, parent.id
         LIMIT 1
       ) parent_rel ON true
       WHERE p.status_code = 'active'
+        AND p.cooperation_status_code = 'active'
         AND ($1::uuid IS NULL OR p.region_id = $1::uuid)
         AND (
           p.partner_level_code IN ('primary', 'secondary')
@@ -7856,6 +7870,7 @@ class PostgreSQL业务数据服务 implements 业务数据服务 {
       const 报价 = quote.rows[0];
       if (!报价)
         throw new 应用错误("V3_STAGE9_QUOTE_NOT_FOUND", "报价单不存在，不能创建订单。", 404);
+      await 校验渠道可新增业务(client, [报价.partner_id, 报价.parent_partner_id]);
       if (报价.related_opportunity_id && 报价.related_opportunity_approval_status !== "approved") {
         throw new 应用错误(
           "V3_OPPORTUNITY_APPROVAL_REQUIRED",
@@ -14001,6 +14016,20 @@ function 渠道查询SQL(where: string): string {
           'none'
         ),
         'countryCallingCode', COALESCE(NULLIF(p.country_calling_code, '86'), NULLIF(p.extra_json->>'countryCallingCode', '86'), ''),
+        'cooperationStatus', p.cooperation_status_code,
+        'cooperationStatusName', CASE p.cooperation_status_code WHEN 'deprecated' THEN '弃用' ELSE '合作中' END,
+        'cooperationStartDate', COALESCE(to_char(p.cooperation_start_date, 'YYYY-MM-DD'), ''),
+        'cooperationEndDate', COALESCE(to_char(p.cooperation_end_date, 'YYYY-MM-DD'), ''),
+        'cooperationLevelExpired', (
+          p.cooperation_end_date IS NULL
+          OR p.cooperation_end_date < (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
+        ),
+        'cooperationLevelValidity', CASE
+          WHEN p.cooperation_end_date IS NULL
+            OR p.cooperation_end_date < (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
+          THEN 'expired'
+          ELSE 'valid'
+        END,
         'parentPartnerIds', COALESCE(上级关系.ids, '[]'::jsonb),
         'parentPartnerNames', COALESCE(上级关系.names, '[]'::jsonb),
         'childPartnerIds', COALESCE(下级关系.ids, '[]'::jsonb),
@@ -18072,6 +18101,41 @@ async function 查询渠道快照(
     regionId: row.region_id || "",
     regionName: row.region_name || "",
   };
+}
+
+async function 校验渠道可新增业务(
+  client: PoolClient,
+  渠道编号列表: Array<string | null | undefined>,
+): Promise<void> {
+  const 编号集合 = [
+    ...new Set(渠道编号列表.map((编号) => String(编号 || "").trim()).filter(Boolean)),
+  ];
+  if (!编号集合.length) return;
+  const result = await client.query<{ partner_name: string }>(
+    `
+    SELECT p.partner_name
+    FROM channel.partners p
+    WHERE p.cooperation_status_code = 'deprecated'
+      AND p.deleted_at IS NULL
+      AND (
+        p.id::text = ANY($1::text[])
+        OR p.v2_source_id = ANY($1::text[])
+        OR p.partner_code = ANY($1::text[])
+        OR COALESCE(p.extra_json->>'id', '') = ANY($1::text[])
+      )
+    ORDER BY p.updated_at DESC
+    LIMIT 1
+    `,
+    [编号集合],
+  );
+  const 已弃用 = result.rows[0];
+  if (已弃用) {
+    throw new 应用错误(
+      "V3_PARTNER_DEPRECATED",
+      `渠道商“${已弃用.partner_name}”已弃用，不能新增客户、商机、报价或订单。`,
+      409,
+    );
+  }
 }
 
 async function 查询账号快照(

@@ -3973,6 +3973,9 @@ interface 渠道商维护目标 {
   regionName: string;
   level: string;
   cooperationLevel: string;
+  cooperationStatusCode: 渠道合作状态代码;
+  cooperationStartDate: string;
+  cooperationEndDate: string;
 }
 
 interface 渠道商审计参数 {
@@ -4113,6 +4116,9 @@ async function 校验渠道商维护范围(
     extra_region: string | null;
     level: string;
     cooperation_level: string | null;
+    cooperation_status_code: string | null;
+    cooperation_start_date: string | null;
+    cooperation_end_date: string | null;
   }>(
     `
     SELECT
@@ -4123,7 +4129,10 @@ async function 校验渠道商维护范围(
       reg.region_name,
       p.extra_json->>'region' AS extra_region,
       p.partner_level_code AS level,
-      COALESCE(p.extra_json->>'cooperationLevel', p.extra_json->>'level', '') AS cooperation_level
+      COALESCE(p.extra_json->>'cooperationLevel', p.extra_json->>'level', '') AS cooperation_level,
+      p.cooperation_status_code,
+      COALESCE(to_char(p.cooperation_start_date, 'YYYY-MM-DD'), '') AS cooperation_start_date,
+      COALESCE(to_char(p.cooperation_end_date, 'YYYY-MM-DD'), '') AS cooperation_end_date
     FROM channel.partners p
     LEFT JOIN org.regions reg ON reg.id = p.region_id
     WHERE (p.id::text = $1 OR p.v2_source_id = $1 OR p.partner_code = $1)
@@ -4151,6 +4160,9 @@ async function 校验渠道商维护范围(
     regionName: row.region_name || row.extra_region || "",
     level: row.level || "none",
     cooperationLevel: row.cooperation_level || "none",
+    cooperationStatusCode: row.cooperation_status_code === "deprecated" ? "deprecated" : "active",
+    cooperationStartDate: row.cooperation_start_date || "",
+    cooperationEndDate: row.cooperation_end_date || "",
   };
 }
 
@@ -4457,8 +4469,7 @@ async function 保存V2渠道商(
   维护身份: 业务用户上下文 | null = null,
   请求: Request | null = null,
 ) {
-  const name = 读取正文文本(输入, ["name", "partnerName"], "");
-  if (!name) throw Object.assign(new Error("请输入渠道商名称。"), { statusCode: 400 });
+  const 名称字段 = 读取可选文本字段(输入, ["name", "partnerName"]);
   const code = id || 读取正文文本(输入, ["id", "partnerId", "code"], `PARTNER-V3-${Date.now()}`);
   const 分销层级已提供 = ["partnerLevel", "分销层级"].some((key) =>
     Object.prototype.hasOwnProperty.call(输入, key),
@@ -4504,7 +4515,51 @@ async function 保存V2渠道商(
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const 维护目标 = id && 维护身份 ? await 校验渠道商维护范围(client, id, 维护身份) : null;
+    const 维护目标 = id ? await 校验渠道商维护范围(client, id, 维护身份) : null;
+    const name = 名称字段.已提供 ? 校验渠道商名称文本(名称字段.值) : 维护目标?.partnerName || "";
+    if (!name) throw new 应用错误("V3_PARTNER_NAME_REQUIRED", "请输入渠道商名称。", 400);
+    const 合作状态字段 = 读取可选文本字段(输入, [
+      "cooperationStatus",
+      "cooperationStatusCode",
+      "合作状态",
+    ]);
+    let 合作状态: 渠道合作状态代码 = 维护目标?.cooperationStatusCode || "active";
+    if (合作状态字段.已提供) {
+      const 规范状态 = 规范渠道合作状态(合作状态字段.值);
+      if (!规范状态) {
+        throw new 应用错误(
+          "V3_PARTNER_COOPERATION_STATUS_INVALID",
+          "合作状态只能为合作中或弃用。",
+          400,
+        );
+      }
+      合作状态 = 规范状态;
+    }
+    const 开始日期字段 = 读取可选文本字段(输入, [
+      "cooperationStartDate",
+      "cooperation_start_date",
+      "合作开始日期",
+      "合作起始日期",
+    ]);
+    const 结束日期字段 = 读取可选文本字段(输入, [
+      "cooperationEndDate",
+      "cooperation_end_date",
+      "合作结束日期",
+      "合作到期日期",
+    ]);
+    const 开始日期原始 = 开始日期字段.已提供
+      ? 开始日期字段.值
+      : 维护目标?.cooperationStartDate || "";
+    const 结束日期原始 = 结束日期字段.已提供 ? 结束日期字段.值 : 维护目标?.cooperationEndDate || "";
+    const 开始日期 = 规范合作日期文本(开始日期原始);
+    const 结束日期 = 规范合作日期文本(结束日期原始);
+    if (开始日期 === null) {
+      throw new 应用错误("V3_PARTNER_COOPERATION_DATE_INVALID", "合作开始日期格式无效。", 400);
+    }
+    if (结束日期 === null) {
+      throw new 应用错误("V3_PARTNER_COOPERATION_DATE_INVALID", "合作结束日期格式无效。", 400);
+    }
+    校验合作起止日期(开始日期, 结束日期);
     if (agreementNo) {
       const existing = await client.query<{ id: string }>(
         `
@@ -4530,6 +4585,9 @@ async function 保存V2渠道商(
       ...(是否新建 ? { status: 目标状态 } : {}),
       agreementNo,
       countryCallingCode: countryCallingCode || "",
+      cooperationStatus: 合作状态,
+      cooperationStartDate: 开始日期,
+      cooperationEndDate: 结束日期,
     };
     const 输入区域名称 = 读取正文文本(输入, ["region", "区域"], "").trim();
     const 受控区域名称 =
@@ -4580,6 +4638,9 @@ async function 保存V2渠道商(
       regionUuid,
       状态已提供,
       分销层级已提供,
+      合作状态,
+      开始日期,
+      结束日期,
     ];
 
     let 渠道UUID = "";
@@ -4599,6 +4660,9 @@ async function 保存V2渠道商(
           region_id = COALESCE($15::uuid, region_id),
           agreement_no = CASE WHEN $13 THEN NULLIF($11, '') ELSE agreement_no END,
           country_calling_code = CASE WHEN $14 THEN NULLIF($12, '') ELSE country_calling_code END,
+          cooperation_status_code = $18,
+          cooperation_start_date = NULLIF($19, '')::date,
+          cooperation_end_date = NULLIF($20, '')::date,
           updated_at = now(),
           extra_json = extra_json || $10::jsonb
       WHERE id::text = $1 OR v2_source_id = $1 OR partner_code = $1
@@ -4625,16 +4689,17 @@ async function 保存V2渠道商(
           statusCode: 409,
         });
       }
-      const 新建参数 = [...params.slice(0, 12), regionUuid];
+      const 新建参数 = [...params.slice(0, 12), regionUuid, 合作状态, 开始日期, 结束日期];
       try {
         const result = await client.query<{ id: string; status_code: string }>(
           `
         INSERT INTO channel.partners (
           v2_source_id, partner_code, partner_name, normalized_name, partner_level_code,
           city_name, contact_name, contact_phone, contact_email, status_code, region_id, extra_json,
-          agreement_no, country_calling_code
+          agreement_no, country_calling_code, cooperation_status_code,
+          cooperation_start_date, cooperation_end_date
         )
-        VALUES ($1, $1, $2, $3, $4, NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''), NULLIF($8, '')::citext, $9, $13::uuid, $10::jsonb, NULLIF($11, ''), NULLIF($12, ''))
+        VALUES ($1, $1, $2, $3, $4, NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''), NULLIF($8, '')::citext, $9, $13::uuid, $10::jsonb, NULLIF($11, ''), NULLIF($12, ''), $14, NULLIF($15, '')::date, NULLIF($16, '')::date)
         RETURNING id::text AS id, status_code
         `,
           新建参数,
@@ -4680,7 +4745,14 @@ async function 保存V2渠道商(
         partnerId: code,
         partnerName: name,
         before: 维护目标,
-        after: { ...extra, status: 当前状态, partnerLevel: 分销层级 },
+        after: {
+          ...extra,
+          status: 当前状态,
+          partnerLevel: 分销层级,
+          cooperationStatus: 合作状态,
+          cooperationStartDate: 开始日期,
+          cooperationEndDate: 结束日期,
+        },
         request: 请求 || undefined,
         message: 是否新建 ? "新建渠道商" : "更新渠道商主档",
       });
@@ -4696,6 +4768,11 @@ async function 保存V2渠道商(
       partnerLevel: 分销层级,
       cooperationLevel: 合作级别,
       status: 当前状态,
+      cooperationStatus: 合作状态,
+      cooperationStatusName: 合作状态 === "deprecated" ? "弃用" : "合作中",
+      cooperationStartDate: 开始日期,
+      cooperationEndDate: 结束日期,
+      cooperationLevelExpired: 合作级别是否过期(结束日期),
     };
   } catch (error) {
     await client.query("ROLLBACK");
@@ -4744,6 +4821,82 @@ function 规范合作级别(value: string): string {
     行业总代: "industry",
   };
   return 映射[代码] || "none";
+}
+
+type 渠道合作状态代码 = "active" | "deprecated";
+
+function 规范渠道合作状态(value: string): 渠道合作状态代码 | null {
+  const 代码 = value.trim().toLowerCase();
+  const 映射: Record<string, 渠道合作状态代码> = {
+    active: "active",
+    合作中: "active",
+    cooperative: "active",
+    deprecated: "deprecated",
+    弃用: "deprecated",
+  };
+  return 映射[代码] || null;
+}
+
+function 读取可选文本字段(来源: unknown, 键列表: string[]): { 已提供: boolean; 值: string } {
+  if (!来源 || typeof 来源 !== "object" || Array.isArray(来源)) {
+    return { 已提供: false, 值: "" };
+  }
+  const 记录 = 来源 as 字典;
+  const 已提供 = 键列表.some((键) => Object.prototype.hasOwnProperty.call(记录, 键));
+  if (!已提供) return { 已提供: false, 值: "" };
+  return { 已提供: true, 值: 读取正文文本(记录, 键列表, "").trim() };
+}
+
+function 规范合作日期文本(value: string): string | null {
+  const 文本值 = value.trim();
+  if (!文本值) return "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(文本值)) return null;
+  const 日期 = new Date(`${文本值}T00:00:00Z`);
+  if (Number.isNaN(日期.getTime()) || 日期.toISOString().slice(0, 10) !== 文本值) return null;
+  return 文本值;
+}
+
+function 当前上海日期文本(): string {
+  const 部分 = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const 值 = Object.fromEntries(部分.map((项) => [项.type, 项.value]));
+  return `${值.year}-${值.month}-${值.day}`;
+}
+
+function 合作级别是否过期(结束日期: string): boolean {
+  return !结束日期 || 结束日期 < 当前上海日期文本();
+}
+
+function 校验合作起止日期(开始日期: string, 结束日期: string): void {
+  if (Boolean(开始日期) !== Boolean(结束日期)) {
+    throw new 应用错误(
+      "V3_PARTNER_COOPERATION_DATE_INVALID",
+      "合作开始日期和结束日期必须同时填写，或全部留空。",
+      400,
+    );
+  }
+  if (开始日期 && 结束日期 && 开始日期 > 结束日期) {
+    throw new 应用错误(
+      "V3_PARTNER_COOPERATION_DATE_RANGE_INVALID",
+      "合作开始日期不能晚于合作结束日期。",
+      400,
+    );
+  }
+}
+
+function 校验渠道商名称文本(值: string): string {
+  const 名称 = 值.trim();
+  if (!名称) {
+    throw new 应用错误("V3_PARTNER_NAME_REQUIRED", "请输入渠道商名称。", 400);
+  }
+  if (名称.length > 120) {
+    throw new 应用错误("V3_PARTNER_NAME_TOO_LONG", "渠道商名称不能超过 120 个字符。", 400);
+  }
+  return 名称;
 }
 
 async function 保存渠道商层级关系(
@@ -4795,6 +4948,7 @@ async function 保存渠道商层级关系(
       partner_name: string;
       level: string;
       status: string;
+      cooperation_status: string | null;
       region_id: string | null;
       region_name: string | null;
       extra_region: string | null;
@@ -4807,6 +4961,7 @@ async function 保存渠道商层级关系(
         p.partner_name,
         p.partner_level_code AS level,
         p.status_code AS status,
+        p.cooperation_status_code AS cooperation_status,
         p.region_id::text AS region_id,
         reg.region_name,
         p.extra_json->>'region' AS extra_region,
@@ -4832,8 +4987,14 @@ async function 保存渠道商层级关系(
     if (上级.partner_uuid === 参数信息.目标.partnerUuid) {
       throw Object.assign(new Error("渠道商不能绑定自身为上级渠道商。"), { statusCode: 400 });
     }
-    if ((上级.level !== "primary" && !上级.has_children) || 上级.status !== "active") {
-      throw Object.assign(new Error("上级渠道商必须是生效中的一级渠道商。"), { statusCode: 400 });
+    if (
+      (上级.level !== "primary" && !上级.has_children) ||
+      上级.status !== "active" ||
+      上级.cooperation_status === "deprecated"
+    ) {
+      throw Object.assign(new Error("上级渠道商必须是合作中且生效的一级渠道商。"), {
+        statusCode: 400,
+      });
     }
     const 同区域 =
       (Boolean(参数信息.目标.regionId) && 上级.region_id === 参数信息.目标.regionId) ||
@@ -5040,20 +5201,68 @@ async function 保存渠道商分销层级(
       分销层级,
       上级渠道编号: parentPartnerIds,
     });
+    const 合作状态字段 = 读取可选文本字段(输入, [
+      "cooperationStatus",
+      "cooperationStatusCode",
+      "合作状态",
+    ]);
+    let 合作状态: 渠道合作状态代码 = 目标.cooperationStatusCode;
+    if (合作状态字段.已提供) {
+      const 规范状态 = 规范渠道合作状态(合作状态字段.值);
+      if (!规范状态) {
+        throw new 应用错误(
+          "V3_PARTNER_COOPERATION_STATUS_INVALID",
+          "合作状态只能为合作中或弃用。",
+          400,
+        );
+      }
+      合作状态 = 规范状态;
+    }
+    const 开始日期字段 = 读取可选文本字段(输入, [
+      "cooperationStartDate",
+      "cooperation_start_date",
+      "合作开始日期",
+      "合作起始日期",
+    ]);
+    const 结束日期字段 = 读取可选文本字段(输入, [
+      "cooperationEndDate",
+      "cooperation_end_date",
+      "合作结束日期",
+      "合作到期日期",
+    ]);
+    const 开始日期 = 规范合作日期文本(
+      开始日期字段.已提供 ? 开始日期字段.值 : 目标.cooperationStartDate,
+    );
+    const 结束日期 = 规范合作日期文本(
+      结束日期字段.已提供 ? 结束日期字段.值 : 目标.cooperationEndDate,
+    );
+    if (开始日期 === null) {
+      throw new 应用错误("V3_PARTNER_COOPERATION_DATE_INVALID", "合作开始日期格式无效。", 400);
+    }
+    if (结束日期 === null) {
+      throw new 应用错误("V3_PARTNER_COOPERATION_DATE_INVALID", "合作结束日期格式无效。", 400);
+    }
+    校验合作起止日期(开始日期, 结束日期);
     const extra = {
       partnerLevel: 分销层级,
       parentPartnerIds: 已保存上级,
       ...(合作级别已提供 ? { cooperationLevel: 合作级别, level: 合作级别 } : {}),
+      cooperationStatus: 合作状态,
+      cooperationStartDate: 开始日期,
+      cooperationEndDate: 结束日期,
     };
     await client.query(
       `
       UPDATE channel.partners
       SET partner_level_code = $2,
+          cooperation_status_code = $4,
+          cooperation_start_date = NULLIF($5, '')::date,
+          cooperation_end_date = NULLIF($6, '')::date,
           updated_at = now(),
           extra_json = extra_json || $3::jsonb
       WHERE id = $1::uuid
       `,
-      [目标.partnerUuid, 分销层级, JSON.stringify(extra)],
+      [目标.partnerUuid, 分销层级, JSON.stringify(extra), 合作状态, 开始日期, 结束日期],
     );
     await 写入渠道商审计(client, {
       action: "partner.level.update",
@@ -5063,11 +5272,17 @@ async function 保存渠道商分销层级(
       before: {
         partnerLevel: 目标.level,
         cooperationLevel: 目标.cooperationLevel,
+        cooperationStatus: 目标.cooperationStatusCode,
+        cooperationStartDate: 目标.cooperationStartDate,
+        cooperationEndDate: 目标.cooperationEndDate,
       },
       after: {
         partnerLevel: 分销层级,
         cooperationLevel: 合作级别已提供 ? 合作级别 : 目标.cooperationLevel,
         parentPartnerIds: 已保存上级,
+        cooperationStatus: 合作状态,
+        cooperationStartDate: 开始日期,
+        cooperationEndDate: 结束日期,
       },
       request: 请求,
       message: "维护渠道商合作级别与分销层级",
@@ -5079,6 +5294,11 @@ async function 保存渠道商分销层级(
       cooperationLevel: 合作级别已提供 ? 合作级别 : 目标.cooperationLevel,
       parentPartnerIds: 已保存上级,
       parentPartnerId: 已保存上级[0] || "",
+      cooperationStatus: 合作状态,
+      cooperationStatusName: 合作状态 === "deprecated" ? "弃用" : "合作中",
+      cooperationStartDate: 开始日期,
+      cooperationEndDate: 结束日期,
+      cooperationLevelExpired: 合作级别是否过期(结束日期),
     };
   } catch (error) {
     await client.query("ROLLBACK");
@@ -5112,6 +5332,9 @@ async function 查询渠道商简介(
     partner_extra_json: 字典 | null;
     level: string;
     cooperation_level: string | null;
+    cooperation_status_code: string | null;
+    cooperation_start_date: string | null;
+    cooperation_end_date: string | null;
     status: string;
     region_name: string | null;
     city_name: string | null;
@@ -5129,6 +5352,9 @@ async function 查询渠道商简介(
       p.country_calling_code,
       p.partner_level_code AS level,
       COALESCE(p.extra_json->>'cooperationLevel', p.extra_json->>'level', 'none') AS cooperation_level,
+      p.cooperation_status_code,
+      COALESCE(to_char(p.cooperation_start_date, 'YYYY-MM-DD'), '') AS cooperation_start_date,
+      COALESCE(to_char(p.cooperation_end_date, 'YYYY-MM-DD'), '') AS cooperation_end_date,
       p.status_code AS status,
       reg.region_name,
       p.city_name,
@@ -5210,6 +5436,11 @@ async function 查询渠道商简介(
     level: 有效分销层级,
     partnerLevel: 有效分销层级,
     cooperationLevel: row.cooperation_level || "none",
+    cooperationStatus: row.cooperation_status_code === "deprecated" ? "deprecated" : "active",
+    cooperationStatusName: row.cooperation_status_code === "deprecated" ? "弃用" : "合作中",
+    cooperationStartDate: row.cooperation_start_date || "",
+    cooperationEndDate: row.cooperation_end_date || "",
+    cooperationLevelExpired: 合作级别是否过期(row.cooperation_end_date || ""),
     status: row.status || "",
     parentPartnerIds: 上级渠道编号,
     parentPartnerNames: Array.isArray(row.parent_partner_names) ? row.parent_partner_names : [],
@@ -5282,6 +5513,8 @@ async function 保存渠道商简介(
     await client.query("BEGIN");
     const 目标 = await 校验渠道商维护范围(client, id, 维护身份);
     const partnerUuid = 目标.partnerUuid;
+    const 名称字段 = 读取可选文本字段(输入, ["name", "partnerName", "渠道商名称"]);
+    const 新名称 = 名称字段.已提供 ? 校验渠道商名称文本(名称字段.值) : 目标.partnerName;
     if (协议编号已提供 && agreementNo) {
       const existing = await client.query<{ id: string }>(
         `
@@ -5306,6 +5539,8 @@ async function 保存渠道商简介(
     const extra = {
       ...输入,
       partnerId: id,
+      name: 新名称,
+      partnerName: 新名称,
       updatedAt: new Date().toISOString(),
       ...(合作级别已提供 ? { cooperationLevel: 合作级别, level: 合作级别 } : {}),
       ...(技术服务商类型已提供
@@ -5318,10 +5553,12 @@ async function 保存渠道商简介(
     await client.query(
       `
       UPDATE channel.partners
-      SET contact_name = CASE WHEN $2 THEN NULLIF($3, '') ELSE contact_name END,
+      SET partner_name = $9::text,
+          normalized_name = $10::text,
+          contact_name = CASE WHEN $2 THEN NULLIF($3, '') ELSE contact_name END,
           contact_phone = CASE WHEN $4 THEN NULLIF($5, '') ELSE contact_phone END,
           contact_email = CASE WHEN $6 THEN NULLIF($7, '')::citext ELSE contact_email END,
-          extra_json = extra_json || $8::jsonb,
+          extra_json = extra_json || $8::jsonb || jsonb_build_object('name', $9::text, 'partnerName', $9::text),
           updated_at = now()
       WHERE id = $1::uuid
       `,
@@ -5334,6 +5571,8 @@ async function 保存渠道商简介(
         邮箱已提供,
         读取正文文本(输入, ["email", "contactEmail"], ""),
         JSON.stringify(合作级别已提供 ? { cooperationLevel: 合作级别, level: 合作级别 } : {}),
+        新名称,
+        migrationNormalizedName(新名称),
       ],
     );
     await client.query(
@@ -5352,9 +5591,9 @@ async function 保存渠道商简介(
         action: "partner.profile.update",
         actor: 维护身份,
         partnerId: 目标.partnerId,
-        partnerName: 目标.partnerName,
+        partnerName: 新名称,
         before: 目标,
-        after: 输入,
+        after: { ...输入, name: 新名称, partnerName: 新名称 },
         request: 请求,
         message: "维护渠道核心档案",
       });

@@ -25,6 +25,8 @@ export function 渠道可作一级上级(row: 阶段9记录, 区域: string): bo
   const 原始 = 原始数据(row);
   const 状态 = 文本(原始.status || row.状态).toLowerCase();
   if (!["active", "启用", "合作中"].includes(状态)) return false;
+  const 合作状态 = 文本(原始.cooperationStatus || 原始.cooperationStatusCode).toLowerCase();
+  if (合作状态 === "deprecated" || 合作状态 === "弃用") return false;
   const 渠道区域 = 文本(原始.region || row.区域);
   return 渠道区域 === 目标区域 && 读取渠道分销层级(row) === "primary";
 }

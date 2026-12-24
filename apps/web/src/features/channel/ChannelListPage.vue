@@ -36,6 +36,7 @@ import { 文本, 文本或, 日期文本, 渠道等级文本 } from "../../share
 import { 联系电话错误 } from "../../shared/format/phone.js";
 import { 可删除业务数据, 是超级管理员 } from "../../shared/permission/role.js";
 import { useSessionStore } from "../../stores/session.js";
+import { 合作状态文本, 合作级别是否过期, 读取合作状态代码 } from "./channel-cooperation.js";
 import { 清理有效上级编号, 渠道可作一级上级, 读取渠道分销层级 } from "./channel-level.js";
 import {
   保存渠道核心档案,
@@ -62,6 +63,8 @@ const 快捷业务能力 = ref("all");
 const 快捷时间范围 = ref<快捷时间范围值>("all");
 const 快捷时间开始 = ref("");
 const 快捷时间结束 = ref("");
+const 快捷合作状态 = ref("active");
+const 快捷级别状态 = ref("all");
 const 快捷渠道等级 = ref("all");
 const 快捷负责人 = ref("全部负责人");
 const 当前页码 = ref(1);
@@ -87,6 +90,9 @@ const 新建表单 = reactive({
   phone: "",
   email: "",
   cooperationLevel: "none",
+  cooperationStatus: "active",
+  cooperationStartDate: "",
+  cooperationEndDate: "",
   distributionLevel: "none",
   parentPartnerIds: [] as string[],
   address: "",
@@ -521,6 +527,31 @@ function 合作级别代码(row: 阶段9记录 | null | undefined): string {
   return ["lep", "diamond", "gold", "silver", "bronze", "industry"].includes(代码) ? 代码 : "none";
 }
 
+function 合作状态代码(row: 阶段9记录 | null | undefined): "active" | "deprecated" {
+  return 读取合作状态代码(字段(row, "cooperationStatus", "cooperationStatusCode"));
+}
+
+function 合作状态显示文本(row: 阶段9记录 | null | undefined): string {
+  return 合作状态文本(合作状态代码(row));
+}
+
+function 合作级别开始日期(row: 阶段9记录 | null | undefined): string {
+  return 文本(字段(row, "cooperationStartDate", "cooperation_start_date"));
+}
+
+function 合作级别结束日期(row: 阶段9记录 | null | undefined): string {
+  return 文本(字段(row, "cooperationEndDate", "cooperation_end_date"));
+}
+
+function 合作级别已过期(row: 阶段9记录 | null | undefined): boolean {
+  return 合作级别是否过期(合作级别结束日期(row), 原始(row).cooperationLevelExpired);
+}
+
+function 合作级别有效期文本(row: 阶段9记录 | null | undefined): string {
+  if (合作状态代码(row) === "deprecated") return "—";
+  return 合作级别已过期(row) ? "已过期" : "有效";
+}
+
 function 等级色调(row: 阶段9记录 | null | undefined): "blue" | "amber" | "gray" | "green" {
   const 合作代码 = 合作级别代码(row);
   if (合作代码 === "lep" || 合作代码 === "diamond") return "blue";
@@ -767,6 +798,24 @@ const 快捷筛选组 = computed<快捷筛选组配置[]>(() => [
         ],
       },
       {
+        键: "快捷合作状态",
+        标签: "合作状态",
+        选项: [
+          { 标签: "全部", 值: "all" },
+          { 标签: "合作中", 值: "active" },
+          { 标签: "已弃用", 值: "deprecated" },
+        ],
+      },
+      {
+        键: "快捷级别状态",
+        标签: "合作级别有效期",
+        选项: [
+          { 标签: "全部", 值: "all" },
+          { 标签: "有效", 值: "valid" },
+          { 标签: "已过期", 值: "expired" },
+        ],
+      },
+      {
         键: "快捷渠道等级",
         标签: "渠道等级",
         选项: [
@@ -802,6 +851,8 @@ const 快捷筛选值 = computed<Record<string, string>>(() => ({
   快捷时间结束: 快捷时间结束.value,
   渠道区域: 选中区域.value,
   渠道层级: 选中层级.value,
+  快捷合作状态: 快捷合作状态.value,
+  快捷级别状态: 快捷级别状态.value,
   快捷渠道等级: 快捷渠道等级.value,
   快捷负责人: 快捷负责人.value,
 }));
@@ -847,6 +898,15 @@ function 处理快捷筛选更新(键: string, 值: string): void {
     选中层级.value = 值;
     return;
   }
+  if (键 === "快捷合作状态") {
+    快捷合作状态.value = 值;
+    if (值 === "deprecated") 快捷级别状态.value = "all";
+    return;
+  }
+  if (键 === "快捷级别状态") {
+    快捷级别状态.value = 值;
+    return;
+  }
   if (键 === "快捷渠道等级") {
     快捷渠道等级.value = 值;
     return;
@@ -865,6 +925,8 @@ function 重置快捷筛选(): void {
   快捷时间范围.value = "all";
   快捷时间开始.value = "";
   快捷时间结束.value = "";
+  快捷合作状态.value = "active";
+  快捷级别状态.value = "all";
   快捷渠道等级.value = "all";
   快捷负责人.value = "全部负责人";
   选中区域.value = "全部区域";
@@ -898,6 +960,14 @@ watch(
 
 const 过滤后列表 = computed(() => {
   let 列表 = 渠道列表.value;
+  if (快捷合作状态.value !== "all")
+    列表 = 列表.filter((row) => 合作状态代码(row) === 快捷合作状态.value);
+  if (快捷合作状态.value !== "deprecated") {
+    if (快捷级别状态.value === "valid")
+      列表 = 列表.filter((row) => 合作状态代码(row) === "active" && !合作级别已过期(row));
+    if (快捷级别状态.value === "expired")
+      列表 = 列表.filter((row) => 合作状态代码(row) === "active" && 合作级别已过期(row));
+  }
   if (当前标签.value === "核心渠道") 列表 = 列表.filter((row) => 合作级别代码(row) === "lep");
   if (当前标签.value === "待续签") 列表 = 列表.filter((row) => 合作级别代码(row) === "none");
   if (选中区域.value && 选中区域.value !== "全部区域")
@@ -958,10 +1028,29 @@ function 导出渠道当前列表() {
   }
   下载列表CSV(
     `渠道商列表-${导出日期戳()}.csv`,
-    ["渠道商名称", "分销等级", "区域", "负责人", "合作环节", "成员数", "证书数", "渠道关系"],
+    [
+      "渠道商名称",
+      "合作状态",
+      "分销等级",
+      "合作级别",
+      "合作开始日期",
+      "合作结束日期",
+      "级别有效期",
+      "区域",
+      "负责人",
+      "合作环节",
+      "成员数",
+      "证书数",
+      "渠道关系",
+    ],
     列表.map((row) => [
       文本或([row.标题, row.渠道名称], "未命名渠道商"),
+      合作状态显示文本(row),
       等级文本(row),
+      合作级别文本(row),
+      合作级别开始日期(row) || "—",
+      合作级别结束日期(row) || "—",
+      合作级别有效期文本(row),
       区域文本(row),
       联系人(row),
       合作环节徽标(row) || "—",
@@ -987,6 +1076,8 @@ watch(
     快捷时间范围,
     快捷时间开始,
     快捷时间结束,
+    快捷合作状态,
+    快捷级别状态,
     快捷渠道等级,
     快捷负责人,
   ],
@@ -1092,7 +1183,9 @@ async function 加载() {
   try {
     const 结果 = await 查询阶段9全部("partners");
     渠道列表.value = 结果.数据;
-    选中编号.value = 渠道列表.value[0]?.id || "";
+    const 首选渠道 =
+      渠道列表.value.find((row) => 合作状态代码(row) === "active") || 渠道列表.value[0];
+    选中编号.value = 首选渠道?.id || "";
   } catch (异常) {
     错误.value = 异常 instanceof Error ? 异常.message : "渠道商数据加载失败。";
   } finally {
@@ -1122,6 +1215,9 @@ function 打开新建渠道商() {
     phone: "",
     email: "",
     cooperationLevel: "none",
+    cooperationStatus: "active",
+    cooperationStartDate: "",
+    cooperationEndDate: "",
     distributionLevel: "none",
     parentPartnerIds: [],
     address: "",
@@ -1162,6 +1258,16 @@ async function 提交新建渠道商() {
     新建错误.value = "二级渠道商必须至少绑定一个同区域一级渠道商。";
     return;
   }
+  const 合作开始日期 = 新建表单.cooperationStartDate.trim();
+  const 合作结束日期 = 新建表单.cooperationEndDate.trim();
+  if (Boolean(合作开始日期) !== Boolean(合作结束日期)) {
+    新建错误.value = "合作开始日期和结束日期必须同时填写，或全部留空。";
+    return;
+  }
+  if (合作开始日期 && 合作结束日期 && 合作开始日期 > 合作结束日期) {
+    新建错误.value = "合作开始日期不能晚于合作结束日期。";
+    return;
+  }
   新建保存中.value = true;
   try {
     const 结果 = await 创建渠道商({
@@ -1173,6 +1279,9 @@ async function 提交新建渠道商() {
       phone: 新建表单.phone.trim(),
       email: 新建表单.email.trim(),
       cooperationLevel: 新建表单.cooperationLevel,
+      cooperationStatus: 新建表单.cooperationStatus,
+      cooperationStartDate: 合作开始日期,
+      cooperationEndDate: 合作结束日期,
       partnerLevel: 新建表单.distributionLevel,
       parentPartnerIds: 新建表单.distributionLevel === "secondary" ? 新建表单.parentPartnerIds : [],
       address: 新建表单.address.trim(),
@@ -1256,7 +1365,7 @@ function 切换页码(页码: number) {
       搜索占位="搜索渠道商名称、区域、联系人或级别"
       :组="快捷筛选组"
       :值="快捷筛选值"
-      说明="活跃度按当年成交 1 单记 1 分、满分 10 分；业务能力含技术服务商、当年成交、客单价与原厂资质。"
+      说明="默认仅展示合作中渠道，可在其他条件查看已弃用渠道；活跃度按当年成交 1 单记 1 分、满分 10 分；业务能力含技术服务商、当年成交、客单价与原厂资质。"
       :页签="标签列表"
       :当前页签="当前标签"
       @更新="处理快捷筛选更新"
@@ -1274,7 +1383,9 @@ function 切换页码(页码: number) {
           :title="文本或([row.标题, row.渠道名称], '未命名渠道商')"
           :meta="
             [
+              `合作状态：${合作状态显示文本(row)}`,
               等级文本(row),
+              `级别有效期：${合作级别有效期文本(row)}`,
               区域文本(row) || '未填写区域',
               `负责人：${联系人(row)}`,
               渠道关系摘要(row),
@@ -1291,6 +1402,14 @@ function 切换页码(页码: number) {
           "
           :amount="文本(字段(row, 'bigRegion'), '—')"
           :tags="[
+            {
+              text: 合作状态显示文本(row),
+              hot: 合作状态代码(row) === 'deprecated',
+            },
+            {
+              text: 合作级别有效期文本(row),
+              hot: 合作状态代码(row) === 'active' && 合作级别已过期(row),
+            },
             { text: 等级文本(row) },
             {
               text: 成员列表(row).length ? '资质已维护' : '资质待补齐',
@@ -1320,10 +1439,11 @@ function 切换页码(页码: number) {
             <div class="deal-title">
               <strong>{{ 文本或([当前渠道.标题, 当前渠道.渠道名称], "未命名渠道商") }}</strong>
               <span>
-                {{ 等级文本(当前渠道) }} · {{ 区域文本(当前渠道) || "未填写区域" }} · 负责人：{{
-                  联系人(当前渠道)
+                {{ 合作状态显示文本(当前渠道) }} · {{ 等级文本(当前渠道) }} · 级别{{
+                  合作级别有效期文本(当前渠道)
                 }}
-                · 技术服务商：{{ 技术服务商类型文本(当前渠道) }}
+                · {{ 区域文本(当前渠道) || "未填写区域" }} · 负责人：{{ 联系人(当前渠道) }} ·
+                技术服务商：{{ 技术服务商类型文本(当前渠道) }}
               </span>
             </div>
             <div class="center-actions">
@@ -1632,7 +1752,14 @@ function 切换页码(页码: number) {
           <div class="right-card-title"><strong>实时快照</strong><span>渠道商</span></div>
           <div class="info-grid">
             <div class="info-item">
+              <span>合作状态</span><strong>{{ 合作状态显示文本(当前渠道) }}</strong>
+            </div>
+            <div class="info-item">
               <span>渠道级别</span><strong>{{ 等级文本(当前渠道) }}</strong>
+            </div>
+            <div class="info-item">
+              <span>合作级别有效期</span>
+              <strong>{{ 合作级别有效期文本(当前渠道) }}</strong>
             </div>
             <div class="info-item">
               <span>所属区域</span>
@@ -1771,6 +1898,22 @@ function 切换页码(页码: number) {
                       <option value="bronze">铜牌</option>
                       <option value="industry">行业总代</option>
                     </select>
+                  </label>
+                  <label>
+                    <span>合作状态</span>
+                    <select v-model="新建表单.cooperationStatus">
+                      <option value="active">合作中</option>
+                      <option value="deprecated">弃用</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>合作开始日期</span>
+                    <input v-model="新建表单.cooperationStartDate" type="date" />
+                  </label>
+                  <label>
+                    <span>合作结束日期</span>
+                    <input v-model="新建表单.cooperationEndDate" type="date" />
+                    <small class="城市自定义提示">结束日期当天有效；未填写日期按已过期处理</small>
                   </label>
                   <label>
                     <span>分销层级</span>

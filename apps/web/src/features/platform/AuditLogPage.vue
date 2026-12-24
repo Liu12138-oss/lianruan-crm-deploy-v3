@@ -295,6 +295,12 @@ const 变更字段中文映射: Record<string, string> = {
   regionName: "所属区域",
   partnerId: "所属渠道",
   partnerName: "所属渠道",
+  cooperationStatus: "合作状态",
+  cooperationStatusName: "合作状态",
+  cooperationStartDate: "合作开始日期",
+  cooperationEndDate: "合作结束日期",
+  cooperationLevelExpired: "合作级别是否过期",
+  cooperationLevelValidity: "合作级别有效期",
   city: "城市",
   province: "省份",
   address: "地址",
@@ -376,6 +382,9 @@ const 附加字段中文映射: Record<string, string> = {
 /** 状态与枚举值中文化：只有整值命中才翻译，避免误改业务名称。 */
 const 状态值中文映射: Record<string, string> = {
   active: "启用",
+  deprecated: "弃用",
+  valid: "有效",
+  expired: "已过期",
   disabled: "停用",
   inactive: "停用",
   success: "成功",
@@ -451,6 +460,7 @@ function 值展示(值: unknown, 键 = ""): string {
   const 原值 = String(值).trim();
   if (!原值) return "空";
   if (时间字段集合.has(键)) return 日期时间文本(原值);
+  if (键 === "cooperationStatus") return 原值 === "deprecated" ? "弃用" : "合作中";
   const 中文 = 状态值中文映射[原值] || 状态值中文映射[原值.toLowerCase()];
   if (中文) return 中文;
   // 未登记的全英文取值多为开发侧代码，直接展示会超出普通用户理解范围。

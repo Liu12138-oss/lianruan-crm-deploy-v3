@@ -10,6 +10,11 @@ export interface 渠道核心档案 {
   level?: string;
   partnerLevel?: string;
   cooperationLevel?: string;
+  cooperationStatus?: string;
+  cooperationStatusName?: string;
+  cooperationStartDate?: string;
+  cooperationEndDate?: string;
+  cooperationLevelExpired?: boolean;
   parentPartnerIds?: string[];
   parentPartnerNames?: string[];
   childPartnerIds?: string[];
@@ -127,6 +132,11 @@ export async function 保存渠道商层级(
   id: string;
   partnerLevel: string;
   cooperationLevel: string;
+  cooperationStatus: string;
+  cooperationStatusName: string;
+  cooperationStartDate: string;
+  cooperationEndDate: string;
+  cooperationLevelExpired: boolean;
   parentPartnerIds: string[];
   parentPartnerId: string;
 }> {
@@ -141,6 +151,11 @@ export async function 保存渠道商层级(
     id: string;
     partnerLevel: string;
     cooperationLevel: string;
+    cooperationStatus: string;
+    cooperationStatusName: string;
+    cooperationStartDate: string;
+    cooperationEndDate: string;
+    cooperationLevelExpired: boolean;
     parentPartnerIds: string[];
     parentPartnerId: string;
   }>;

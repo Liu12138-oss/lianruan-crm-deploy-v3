@@ -2587,6 +2587,221 @@ describe("V2真实页面兼容接口", () => {
     }
   });
 
+  it("渠道商名称、合作状态与期限可维护，弃用渠道被归属候选排除并禁止新增报备", async () => {
+    const app = 创建应用({ env: 测试环境变量 });
+    const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });
+    const 超级管理员 = await 创建超级管理员会话(app);
+    const 序号 = Date.now();
+    const 主渠道 = `PARTNER-COOP-MAIN-${序号}`;
+    const 弃用上级 = `PARTNER-COOP-DEPRECATED-${序号}`;
+    const 子渠道 = `PARTNER-COOP-CHILD-${序号}`;
+    const 渠道编号列表 = [主渠道, 弃用上级, 子渠道];
+    const 上海日期 = (偏移天数 = 0): string => {
+      const 部分 = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Shanghai",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).formatToParts(new Date());
+      const 值 = Object.fromEntries(部分.map((项) => [项.type, 项.value]));
+      const 日期 = new Date(`${值.year}-${值.month}-${值.day}T00:00:00Z`);
+      日期.setUTCDate(日期.getUTCDate() + 偏移天数);
+      return 日期.toISOString().slice(0, 10);
+    };
+
+    try {
+      const 区域结果 = await pool.query<{ id: string; region_name: string }>(
+        `
+        SELECT id::text AS id, region_name
+        FROM org.regions
+        WHERE status_code = 'active' AND region_level = 'region'
+        ORDER BY region_name, id
+        LIMIT 1
+        `,
+      );
+      const 区域 = 区域结果.rows[0];
+      if (!区域) throw new Error("未找到可用于渠道合作状态测试的启用区域。");
+      const 联系电话 = `139${String(序号).slice(-8)}`;
+
+      const 创建 = await 超级管理员
+        .post("/api/v2/partners")
+        .send({
+          id: 主渠道,
+          name: `合作状态验收渠道-${序号}`,
+          region: 区域.region_name,
+          city: "南京市",
+          contact: "验收负责人",
+          phone: 联系电话,
+          partnerLevel: "primary",
+        })
+        .expect(200);
+      expect(创建.body.data).toMatchObject({
+        cooperationStatus: "active",
+        cooperationLevelExpired: true,
+      });
+
+      const 新名称 = `合作状态验收渠道更名-${序号}`;
+      const 名称保存 = await 超级管理员
+        .put(`/api/v2/partners/${主渠道}/profile`)
+        .send({ name: 新名称 })
+        .expect(200);
+      expect(名称保存.body.data.partnerName).toBe(新名称);
+      await 超级管理员.put(`/api/v2/partners/${主渠道}/profile`).send({ name: "" }).expect(400);
+      await 超级管理员
+        .put(`/api/v2/partners/${主渠道}/profile`)
+        .send({ name: "名".repeat(121) })
+        .expect(400);
+
+      const 今天 = 上海日期();
+      await 超级管理员
+        .put(`/api/v2/partners/${主渠道}/level`)
+        .send({
+          partnerLevel: "primary",
+          parentPartnerIds: [],
+          cooperationStatus: "active",
+          cooperationStartDate: 今天,
+          cooperationEndDate: "",
+        })
+        .expect(400);
+      await 超级管理员
+        .put(`/api/v2/partners/${主渠道}/level`)
+        .send({
+          partnerLevel: "primary",
+          parentPartnerIds: [],
+          cooperationStatus: "active",
+          cooperationStartDate: 上海日期(1),
+          cooperationEndDate: 今天,
+        })
+        .expect(400);
+
+      const 有效期限 = await 超级管理员
+        .put(`/api/v2/partners/${主渠道}/level`)
+        .send({
+          partnerLevel: "primary",
+          parentPartnerIds: [],
+          cooperationStatus: "active",
+          cooperationStartDate: 今天,
+          cooperationEndDate: 今天,
+        })
+        .expect(200);
+      expect(有效期限.body.data).toMatchObject({
+        cooperationStatus: "active",
+        cooperationStatusName: "合作中",
+        cooperationLevelExpired: false,
+      });
+
+      const 已过期期限 = await 超级管理员
+        .put(`/api/v2/partners/${主渠道}/level`)
+        .send({
+          partnerLevel: "primary",
+          parentPartnerIds: [],
+          cooperationStatus: "active",
+          cooperationStartDate: 上海日期(-2),
+          cooperationEndDate: 上海日期(-1),
+        })
+        .expect(200);
+      expect(已过期期限.body.data.cooperationLevelExpired).toBe(true);
+
+      const 弃用 = await 超级管理员
+        .put(`/api/v2/partners/${主渠道}/level`)
+        .send({
+          partnerLevel: "primary",
+          parentPartnerIds: [],
+          cooperationStatus: "deprecated",
+          cooperationStartDate: 今天,
+          cooperationEndDate: 今天,
+        })
+        .expect(200);
+      expect(弃用.body.data).toMatchObject({
+        cooperationStatus: "deprecated",
+        cooperationStatusName: "弃用",
+      });
+
+      const 列表 = await 超级管理员
+        .get(`/api/stage9/partners?keyword=${encodeURIComponent(新名称)}&pageSize=10`)
+        .expect(200);
+      const 列表行 = (列表.body.data.数据 as Array<{ 原始数据?: Record<string, unknown> }>).find(
+        (项) => 项.原始数据?.cooperationStatus === "deprecated",
+      );
+      expect(列表行).toBeDefined();
+      expect(列表行?.原始数据?.cooperationStartDate).toBe(今天);
+      expect(列表行?.原始数据?.cooperationEndDate).toBe(今天);
+
+      const 归属候选 = await 超级管理员
+        .get(`/api/opportunities/assignment-options?regionId=${区域.id}`)
+        .expect(200);
+      expect(
+        (归属候选.body.data.primaryPartners as Array<{ partnerId: string }>).some(
+          (项) => 项.partnerId === 主渠道,
+        ),
+      ).toBe(false);
+
+      const 新增报备 = await 超级管理员
+        .post("/api/v2/registrations")
+        .send({
+          customer: `弃用渠道拦截客户-${序号}`,
+          creditCode: `91370000${String(序号).slice(-10)}`,
+          contact: "验收联系人",
+          phone: "13800000000",
+          partnerId: 主渠道,
+          region: 区域.region_name,
+        })
+        .expect(409);
+      expect(JSON.stringify(新增报备.body)).toContain("已弃用");
+
+      await 超级管理员
+        .post("/api/v2/partners")
+        .send({
+          id: 弃用上级,
+          name: `弃用上级渠道-${序号}`,
+          region: 区域.region_name,
+          city: "南京市",
+          contact: "验收负责人",
+          phone: `137${String(序号).slice(-8)}`,
+          partnerLevel: "primary",
+        })
+        .expect(200);
+      await 超级管理员
+        .put(`/api/v2/partners/${弃用上级}/level`)
+        .send({
+          partnerLevel: "primary",
+          parentPartnerIds: [],
+          cooperationStatus: "deprecated",
+          cooperationStartDate: 今天,
+          cooperationEndDate: 今天,
+        })
+        .expect(200);
+      const 绑定弃用上级 = await 超级管理员
+        .post("/api/v2/partners")
+        .send({
+          id: 子渠道,
+          name: `子渠道-${序号}`,
+          region: 区域.region_name,
+          city: "南京市",
+          contact: "验收负责人",
+          phone: `136${String(序号).slice(-8)}`,
+          partnerLevel: "secondary",
+          parentPartnerIds: [弃用上级],
+        })
+        .expect(400);
+      expect(JSON.stringify(绑定弃用上级.body)).toContain("合作中");
+    } finally {
+      const 渠道UUID = await pool.query<{ id: string }>(
+        "SELECT id::text AS id FROM channel.partners WHERE v2_source_id = ANY($1::text[]) OR partner_code = ANY($1::text[])",
+        [渠道编号列表],
+      );
+      const ids = 渠道UUID.rows.map((row) => row.id);
+      if (ids.length) {
+        await pool.query(
+          "DELETE FROM channel.partner_relations WHERE parent_partner_id = ANY($1::uuid[]) OR child_partner_id = ANY($1::uuid[])",
+          [ids],
+        );
+        await pool.query("DELETE FROM channel.partners WHERE id = ANY($1::uuid[])", [ids]);
+      }
+      await pool.end();
+    }
+  });
+
   it("渠道商员工禁用后保留在团队中，删除后逻辑归档且保留角色与证书历史", async () => {
     const app = 创建应用({ env: 测试环境变量 });
     const pool = new Pool({ connectionString: 测试环境变量.DATABASE_URL });

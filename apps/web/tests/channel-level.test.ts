@@ -62,11 +62,19 @@ describe("渠道分销层级判断", () => {
       status: "archived",
       partnerLevel: "primary",
     });
+    const 弃用一级 = 渠道({
+      id: "P-DEPRECATED",
+      region: "江苏区",
+      status: "active",
+      partnerLevel: "primary",
+      cooperationStatus: "deprecated",
+    });
 
     expect(渠道可作一级上级(正常一级, "江苏区")).toBe(true);
     expect(渠道可作一级上级(正常一级, "湖南区")).toBe(false);
     expect(渠道可作一级上级(停用一级, "江苏区")).toBe(false);
     expect(渠道可作一级上级(归档一级, "江苏区")).toBe(false);
+    expect(渠道可作一级上级(弃用一级, "江苏区")).toBe(false);
     expect(渠道可作一级上级(正常一级, "")).toBe(false);
   });
 

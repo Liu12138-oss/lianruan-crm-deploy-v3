@@ -12,6 +12,12 @@ import {
 } from "../../api/business-client.js";
 import { 渠道等级文本 as 读取渠道等级文本 } from "../../shared/format/business-format.js";
 import { 联系电话错误 } from "../../shared/format/phone.js";
+import {
+  合作日期区间文本,
+  合作状态文本,
+  合作级别是否过期,
+  读取合作状态代码,
+} from "./channel-cooperation.js";
 import { 渠道可作一级上级 } from "./channel-level.js";
 import {
   保存渠道商层级,
@@ -65,6 +71,9 @@ const 表单 = reactive({
   bossPhone: "",
   cooperationBackground: "",
   cooperationLevel: "none",
+  cooperationStatus: "active",
+  cooperationStartDate: "",
+  cooperationEndDate: "",
   distributionLevel: "none",
   parentPartnerIds: [] as string[],
   techServiceType: "",
@@ -128,7 +137,7 @@ const 一级渠道选项 = computed(() => {
 });
 const 成员数量 = computed(() => Number(档案.value?.memberCount) || 0);
 const 经营摘要 = computed(() => 档案.value?.businessSummary || null);
-const 合作状态名称 = computed(() => {
+const 审批状态名称 = computed(() => {
   const 代码 = String(档案.value?.status || "")
     .trim()
     .toLowerCase();
@@ -140,6 +149,21 @@ const 合作状态名称 = computed(() => {
   };
   return 映射[代码] || (代码 ? "其他状态" : "未设置");
 });
+const 合作状态名称 = computed(() => 合作状态文本(表单.cooperationStatus));
+const 合作级别已过期 = computed(() => {
+  const 保存结束日期 = 文本(档案.value?.cooperationEndDate);
+  const 表单结束日期 = 文本(表单.cooperationEndDate);
+  const 服务端标记 =
+    表单结束日期 === 保存结束日期 ? 档案.value?.cooperationLevelExpired : undefined;
+  return 合作级别是否过期(表单.cooperationEndDate, 服务端标记);
+});
+const 合作级别有效期文本 = computed(() => {
+  if (读取合作状态代码(表单.cooperationStatus) === "deprecated") return "—";
+  return 合作级别已过期.value ? "已过期" : "有效";
+});
+const 合作期限文本 = computed(() =>
+  合作日期区间文本(表单.cooperationStartDate, 表单.cooperationEndDate),
+);
 const 完整度 = computed(() => {
   const 值 = [
     表单.unifiedSocialCreditCode,
@@ -280,6 +304,9 @@ function 应用档案(数据: 渠道核心档案) {
   表单.bossPhone = 文本(简介.bossPhone);
   表单.cooperationBackground = 文本(简介.cooperationBackground);
   表单.cooperationLevel = 文本(数据.cooperationLevel || 简介.cooperationLevel || "none");
+  表单.cooperationStatus = 文本(数据.cooperationStatus || 简介.cooperationStatus || "active");
+  表单.cooperationStartDate = 文本(数据.cooperationStartDate || 简介.cooperationStartDate || "");
+  表单.cooperationEndDate = 文本(数据.cooperationEndDate || 简介.cooperationEndDate || "");
   const 主档层级 = 文本(数据.partnerLevel || 简介.partnerLevel || "none");
   表单.distributionLevel = 主档层级;
   表单.parentPartnerIds = Array.isArray(数据.parentPartnerIds)
@@ -299,6 +326,17 @@ function 应用档案(数据: 渠道核心档案) {
 async function 保存() {
   const id = String(路由.params.id || "");
   if (!id || 保存中.value) return;
+  const 渠道名称 = 表单.name.trim();
+  if (!渠道名称) {
+    错误.value = "请输入渠道商名称。";
+    ElMessage.warning("请输入渠道商名称。");
+    return;
+  }
+  if (渠道名称.length > 120) {
+    错误.value = "渠道商名称不能超过 120 个字符。";
+    ElMessage.warning(错误.value);
+    return;
+  }
   const 电话错误 = 联系电话错误(表单.phone) || 联系电话错误(表单.bossPhone);
   if (电话错误) {
     错误.value = 电话错误;
@@ -309,6 +347,7 @@ async function 保存() {
   错误.value = "";
   try {
     const 数据 = await 保存渠道核心档案(id, {
+      name: 渠道名称,
       agreementNo: 表单.agreementNo.trim(),
       unifiedSocialCreditCode: 表单.unifiedSocialCreditCode,
       businessStatus: 表单.businessStatus,
@@ -356,16 +395,35 @@ async function 保存层级() {
     错误.value = "二级渠道商必须至少绑定一个同区域一级渠道商。";
     return;
   }
+  const 开始日期 = 表单.cooperationStartDate.trim();
+  const 结束日期 = 表单.cooperationEndDate.trim();
+  if (Boolean(开始日期) !== Boolean(结束日期)) {
+    错误.value = "合作开始日期和结束日期必须同时填写，或全部留空。";
+    ElMessage.warning(错误.value);
+    return;
+  }
+  if (开始日期 && 结束日期 && 开始日期 > 结束日期) {
+    错误.value = "合作开始日期不能晚于合作结束日期。";
+    ElMessage.warning(错误.value);
+    return;
+  }
   层级保存中.value = true;
   错误.value = "";
   try {
     await 保存渠道商层级(id, {
       cooperationLevel: 表单.cooperationLevel,
+      cooperationStatus: 表单.cooperationStatus,
+      cooperationStartDate: 开始日期,
+      cooperationEndDate: 结束日期,
       partnerLevel: 表单.distributionLevel,
       parentPartnerIds: 表单.distributionLevel === "secondary" ? 表单.parentPartnerIds : [],
     });
     await 加载档案();
-    ElMessage.success("合作级别与分销层级已保存。");
+    ElMessage.success(
+      表单.cooperationStatus === "deprecated"
+        ? "合作状态已保存为弃用；渠道管理不再展示和统计，历史业务与订单仍保留。"
+        : "合作状态、合作级别与期限已保存。",
+    );
   } catch (异常) {
     错误.value = 异常 instanceof Error ? 异常.message : "保存渠道商层级失败。";
   } finally {
@@ -568,12 +626,24 @@ function 拆分列表(值: string): string[] {
             <dd>{{ 合作状态名称 }}</dd>
           </div>
           <div>
+            <dt>审批状态</dt>
+            <dd>{{ 审批状态名称 }}</dd>
+          </div>
+          <div>
             <dt>所属层级</dt>
             <dd>{{ 渠道层级名称 }}</dd>
           </div>
           <div>
             <dt>合作级别</dt>
             <dd>{{ 合作级别名称 }}</dd>
+          </div>
+          <div>
+            <dt>合作级别有效期</dt>
+            <dd>{{ 合作级别有效期文本 }}</dd>
+          </div>
+          <div>
+            <dt>合作期限</dt>
+            <dd>{{ 合作期限文本 }}</dd>
           </div>
           <div v-if="直属一级渠道名称">
             <dt>所属一级渠道商</dt>
@@ -703,7 +773,14 @@ function 拆分列表(值: string): string[] {
             >
           </header>
           <div class="表单网格">
-            <label><span>渠道商名称</span><input v-model="表单.name" disabled /></label>
+            <label
+              ><span>渠道商名称</span
+              ><input
+                v-model="表单.name"
+                :disabled="!可编辑"
+                maxlength="120"
+                placeholder="请输入渠道商完整名称"
+            /></label>
             <label
               ><span>协议编号</span
               ><input
@@ -872,6 +949,13 @@ function 拆分列表(值: string): string[] {
           </header>
           <div class="表单网格">
             <label>
+              <span>合作状态</span>
+              <select v-model="表单.cooperationStatus" :disabled="!可维护层级">
+                <option value="active">合作中</option>
+                <option value="deprecated">弃用</option>
+              </select>
+            </label>
+            <label>
               <span>合作级别</span>
               <select v-model="表单.cooperationLevel" :disabled="!可维护层级">
                 <option value="none">未设置</option>
@@ -882,6 +966,14 @@ function 拆分列表(值: string): string[] {
                 <option value="bronze">铜牌</option>
                 <option value="industry">行业总代</option>
               </select>
+            </label>
+            <label>
+              <span>合作开始日期</span>
+              <input v-model="表单.cooperationStartDate" type="date" :disabled="!可维护层级" />
+            </label>
+            <label>
+              <span>合作结束日期</span>
+              <input v-model="表单.cooperationEndDate" type="date" :disabled="!可维护层级" />
             </label>
             <label>
               <span>渠道分销层级</span>
@@ -914,7 +1006,9 @@ function 拆分列表(值: string): string[] {
             </label>
           </div>
           <div class="能力说明">
-            二级渠道商必须绑定同区域一级渠道商；校验以服务端会话中的区域为准，跨区域、自绑和循环关系会被拒绝。
+            当前合作级别有效期：{{ 合作级别有效期文本 }}（{{
+              合作期限文本
+            }}）。结束日期当天仍有效，未填写日期或超过结束日期按已过期处理；已过期仍属于合作中状态。弃用后渠道商管理默认不再展示和统计，但订单和历史业务仍保留，且禁止新增客户、商机、报价和订单。二级渠道商必须绑定同区域一级渠道商；校验以服务端会话中的区域为准，跨区域、自绑和循环关系会被拒绝。
           </div>
         </section>
 
