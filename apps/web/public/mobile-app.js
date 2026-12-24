@@ -147,6 +147,25 @@
     return `${APP_PREFIX}mobile_${key}`;
   }
 
+  const LOGIN_PROMPT_KEYS = [
+    'lianruan_notification_login_prompted_admin',
+    'lianruan_notification_login_prompted_partner',
+    'lianruan_overdue_login_prompted_admin',
+    'lianruan_overdue_login_prompted_partner'
+  ];
+
+  function overdueLoginPromptedKey(scopeValue) {
+    return `lianruan_overdue_login_prompted_${scopeValue === 'partner' ? 'partner' : 'admin'}`;
+  }
+
+  function clearLoginPromptMarkers() {
+    try {
+      LOGIN_PROMPT_KEYS.forEach(key => localStorage.removeItem(key));
+    } catch (error) {
+      // 浏览器禁用本地存储时忽略标记清理，不阻塞登录。
+    }
+  }
+
   function readSession() {
     try {
       const raw = localStorage.getItem(mobileSessionKey('api_user'));
@@ -546,6 +565,7 @@
       const messageUnreadCount = ref(0);
       const messageLoading = ref(false);
       const messageError = ref('');
+      const overdueReminder = reactive({ visible: false, loading: false, total: 0, registrationCount: 0, opportunityCount: 0, items: [] });
       const messageClient = window.createMessageClient?.({ getToken: readAuthToken });
       const keyword = computed(() => filters.keyword.trim().toLowerCase());
       const matchKeyword = (item) => {
@@ -824,6 +844,53 @@
         } finally {
           messageLoading.value = false;
         }
+      }
+
+      async function checkOverdueReminder() {
+        if (!user.value || !messageClient?.overdueInactivity || overdueReminder.loading) return;
+        const storageKey = overdueLoginPromptedKey(scope.value);
+        try {
+          if (localStorage.getItem(storageKey) === '1') return;
+        } catch (error) {
+          // 本地存储不可用时继续尝试提醒。
+        }
+        overdueReminder.loading = true;
+        try {
+          const result = await messageClient.overdueInactivity(20);
+          const total = Math.max(0, Number(result?.total) || 0);
+          try {
+            localStorage.setItem(storageKey, '1');
+          } catch (error) {
+            // 标记写入失败不影响本次提醒展示。
+          }
+          if (!total) return;
+          Object.assign(overdueReminder, {
+            visible: true,
+            total,
+            registrationCount: Math.max(0, Number(result?.registrationCount) || 0),
+            opportunityCount: Math.max(0, Number(result?.opportunityCount) || 0),
+            items: Array.isArray(result?.items) ? result.items : []
+          });
+        } catch (error) {
+          // 登录提醒失败不阻塞移动端登录；不写标记，下次登录继续尝试。
+        } finally {
+          overdueReminder.loading = false;
+        }
+      }
+
+      function closeOverdueReminder() {
+        overdueReminder.visible = false;
+      }
+
+      function openOverdueReminderItem(item) {
+        const id = item?.aggregateId ? encodeURIComponent(item.aggregateId) : '';
+        if (!id) return;
+        const type = item?.aggregateType === 'opportunity' ? 'opportunity' : 'registration';
+        const target = isPartnerScope.value
+          ? (type === 'opportunity' ? `/partner/opportunities/${id}` : `/partner/registrations/${id}`)
+          : `/admin/business/${type}/${id}`;
+        closeOverdueReminder();
+        go(target);
       }
 
       async function markAllMessagesRead() {
@@ -1567,6 +1634,7 @@
       }
 
       function clearMobileSession() {
+        clearLoginPromptMarkers();
         localStorage.removeItem(mobileSessionKey('auth_token'));
         localStorage.removeItem(mobileSessionKey('user_info'));
         localStorage.removeItem(mobileSessionKey('api_user'));
@@ -1683,6 +1751,7 @@
             throw new Error(isPartnerScope.value ? '该账号应使用厂商管理入口登录' : '该账号应使用渠道伙伴入口登录');
           }
 
+          clearLoginPromptMarkers();
           persistMobileSession(result, nextUser);
           user.value = nextUser;
           singleSignOnPaused = false;
@@ -1690,6 +1759,7 @@
           sessionStorage.removeItem(redirectRouteKey());
           replaceCleanRoute(defaultHome());
           await reloadForRoute();
+          void checkOverdueReminder();
         } catch (error) {
           clearMobileSession();
           loginError.value = translateSingleSignOnError(error.message);
@@ -1726,6 +1796,7 @@
             loginError.value = isPartnerScope.value ? '该账号应使用厂商管理入口登录' : '该账号应使用渠道伙伴入口登录';
             return;
           }
+          clearLoginPromptMarkers();
           persistMobileSession(result, nextUser);
           user.value = nextUser;
           singleSignOnPaused = false;
@@ -1734,6 +1805,7 @@
           sessionStorage.removeItem(redirectRouteKey());
           go(redirectRoute && isAllowedPath(redirectRoute) ? redirectRoute : defaultHome(), true);
           await reloadForRoute();
+          void checkOverdueReminder();
         } catch (error) {
           loginError.value = error.message || '登录失败，请稍后重试';
         } finally {
@@ -2145,6 +2217,7 @@
         reviewPartners.value = [];
         reviewAccounts.value = [];
         quickQuote.visible = false;
+        overdueReminder.visible = false;
         Object.values(pageMeta).forEach(meta => Object.assign(meta, { page: 1, pageSize: 20, total: 0, hasMore: false }));
         Object.values(reviewPageMeta).forEach(meta => Object.assign(meta, { page: 1, pageSize: 20, total: 0, hasMore: false }));
         if (showMessage) flash('已退出登录');
@@ -2204,6 +2277,7 @@
         if (page.value === 'registration-new') restoreDraft('registration');
         if (page.value === 'opportunity-new') restoreDraft('opportunity');
         if (user.value) await reloadForRoute();
+        void checkOverdueReminder();
       });
 
       window.addEventListener('hashchange', syncRoute);
@@ -2220,6 +2294,7 @@
         quickQuoteHardware, quickQuotePriceBasis, quickQuoteHasReference,
         isPartnerScope, isAdminScope, isSuperAdmin, roleName, stageOptions, registrationStatusOptions, industries, businessTabs,
         navigation, page, pageTitle, showNavigation, showBack, pendingRegistrations, pendingRegistrationCount, messageItems, messageUnreadCount, messageLoading, messageError,
+        overdueReminder, closeOverdueReminder, openOverdueReminderItem,
         pendingPartners, pendingAccounts, pendingApprovalCount, filteredOpportunities, filteredRegistrations, filteredQuotes,
         filteredOrders, filteredPartners, businessItems, businessCollectionKey, businessPageMeta, selectedOpportunity, selectedRegistration, selectedQuote, selectedOrder,
         selectedPartner, canAddFollowUp, canConvertSelectedQuote, selectedQuoteConvertedText, businessDetailType, selectedBusinessItem, reviewDialogRows,

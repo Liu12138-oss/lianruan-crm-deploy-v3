@@ -313,6 +313,21 @@ button:disabled { cursor: not-allowed; opacity: .62; }
 .toast--success { background: #23734f; }
 .toast--error { background: #b64242; }
 
+.overdue-dialog { width: min(100%, 540px); }
+.overdue-dialog__summary { margin: 0 0 12px; color: #3f526b; font-size: 13px; line-height: 1.6; }
+.overdue-dialog__summary strong { color: #bf3f3f; }
+.overdue-dialog__list { display: grid; gap: 8px; max-height: 46vh; overflow: auto; }
+.overdue-dialog__item { display: grid; gap: 5px; width: 100%; padding: 11px 12px; color: #263850; text-align: left; background: #f7f9fc; border: 1px solid #e3eaf5; border-radius: 12px; }
+.overdue-dialog__head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.overdue-dialog__head i { flex: 0 0 auto; padding: 2px 7px; border-radius: 999px; font-style: normal; font-size: 10px; font-weight: 700; }
+.overdue-dialog__head i.is-registration { color: #2462c2; background: #e7f0ff; }
+.overdue-dialog__head i.is-opportunity { color: #a35a00; background: #fff1df; }
+.overdue-dialog__head strong { min-width: 0; flex: 1; overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.overdue-dialog__head em { flex: 0 0 auto; color: #c43d3d; font-style: normal; font-size: 11px; font-weight: 700; }
+.overdue-dialog__item small { color: #74849a; font-size: 11px; line-height: 1.45; }
+.overdue-dialog__hint { margin: 10px 0 0; color: #7d8b9e; font-size: 11px; line-height: 1.5; }
+.overdue-dialog__actions { grid-template-columns: 1fr; }
+
 @media (min-width: 640px) {
   .scope-select, .mobile-login { width: 540px; min-height: 760px; margin: 0 auto; box-shadow: 0 0 0 1px rgba(38,62,105,.07), 0 16px 55px rgba(30,53,90,.15); }
   body { background: #e9eef6; }

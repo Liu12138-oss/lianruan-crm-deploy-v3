@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import { useRoute, useRouter } from "vue-router";
 
+import InactivityOverdueReminder from "../components/InactivityOverdueReminder.vue";
 import { useSessionStore } from "../stores/session.js";
 
 const 路由 = useRoute();
@@ -54,6 +55,7 @@ function 刷新当前页() {
 
 <template>
   <main class="移动端页面">
+    <InactivityOverdueReminder />
     <section class="移动端壳">
       <header class="移动端头部">
         <button

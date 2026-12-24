@@ -50,6 +50,15 @@ export function 创建消息路由(参数: 消息路由参数): Router {
     }
   });
 
+  router.get("/inactivity-overdue", async (req, res, next) => {
+    try {
+      const data = await service.查询超30天未跟进(读取消息会话主体(req, 参数), 读取通知条数(req));
+      res.json(成功(req, 参数.build, data));
+    } catch (error) {
+      next(error);
+    }
+  });
+
   router.put("/notifications/read-all", async (req, res, next) => {
     try {
       const data = await service.标记全部已读(读取消息会话主体(req, 参数));

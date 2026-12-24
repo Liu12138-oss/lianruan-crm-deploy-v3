@@ -105,6 +105,17 @@
         const data = result?.data ?? result ?? {};
         return Math.max(0, Number(data.count ?? data.unreadCount ?? data.unread_count ?? 0) || 0);
       },
+      async overdueInactivity(limit) {
+        const size = Math.min(100, Math.max(1, Math.trunc(Number(limit) || 20)));
+        const result = await request(`/inactivity-overdue?limit=${size}`, withToken({ method: 'GET' }));
+        const data = result?.data ?? result ?? {};
+        return {
+          total: Math.max(0, Number(data.total) || 0),
+          registrationCount: Math.max(0, Number(data.registrationCount ?? data.registration_count) || 0),
+          opportunityCount: Math.max(0, Number(data.opportunityCount ?? data.opportunity_count) || 0),
+          items: Array.isArray(data.items) ? data.items : []
+        };
+      },
       async markRead(id) {
         if (!id) return;
         await request(`/notifications/${encodeURIComponent(id)}/read`, withToken({ method: 'PUT' }));

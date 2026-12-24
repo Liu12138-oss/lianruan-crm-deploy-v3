@@ -29,9 +29,29 @@ export interface 消息偏好更新 {
   categoryPreferences?: Partial<Record<"todo" | "business" | "system" | "security", 消息分类偏好>>;
 }
 
+export interface 超30天未跟进项 {
+  aggregateType: "registration" | "opportunity";
+  aggregateId: string;
+  businessNo: string;
+  customerName: string;
+  ownerName: string;
+  partnerName: string;
+  regionName: string;
+  lastProgressDate: string;
+  inactiveDays: number;
+}
+
+export interface 超30天未跟进提醒 {
+  total: number;
+  registrationCount: number;
+  opportunityCount: number;
+  items: 超30天未跟进项[];
+}
+
 export interface 消息数据服务 {
   查询通知(用户: 消息当前用户, 查询: 消息通知查询): Promise<消息通知列表>;
   查询未读数(用户: 消息当前用户): Promise<{ unreadCount: number }>;
+  查询超30天未跟进(用户: 消息当前用户, limit: number): Promise<超30天未跟进提醒>;
   标记已读(用户: 消息当前用户, 通知编号: string): Promise<{ updated: boolean }>;
   标记全部已读(用户: 消息当前用户): Promise<{ updatedCount: number }>;
   归档通知(用户: 消息当前用户, 通知编号: string): Promise<{ updated: boolean }>;
@@ -71,6 +91,21 @@ interface 偏好行 {
   category_preferences: Record<string, 消息分类偏好> | null;
 }
 
+interface 超30天未跟进行 {
+  aggregate_type: "registration" | "opportunity";
+  aggregate_id: string;
+  business_no: string | null;
+  customer_name: string | null;
+  owner_name: string | null;
+  partner_name: string | null;
+  region_name: string | null;
+  last_progress_date: string;
+  inactive_days: number;
+  total: string;
+  registration_count: string;
+  opportunity_count: string;
+}
+
 interface 游标 {
   createdAt: string;
   id: string;
@@ -95,6 +130,10 @@ class 未配置数据库消息服务 implements 消息数据服务 {
   }
 
   查询未读数(): Promise<{ unreadCount: number }> {
+    return Promise.reject(this.不可用());
+  }
+
+  查询超30天未跟进(): Promise<超30天未跟进提醒> {
     return Promise.reject(this.不可用());
   }
 
@@ -190,6 +229,162 @@ class PostgreSQL消息数据服务 implements 消息数据服务 {
       [用户编号],
     );
     return { unreadCount: Number(result.rows[0]?.count || 0) };
+  }
+
+  public async 查询超30天未跟进(用户: 消息当前用户, limit: number): Promise<超30天未跟进提醒> {
+    const 用户编号 = await this.查询有效用户编号(用户);
+    const 条数 = Math.min(100, Math.max(1, Number.isInteger(limit) ? limit : 20));
+    const result = await this.pool.query<超30天未跟进行>(
+      `
+      WITH 会话用户 AS (
+        SELECT id, region_id
+          FROM iam.users
+         WHERE id = $1::uuid AND status_code = 'active'
+      ),
+      渠道管理员范围 AS (
+        SELECT DISTINCT member.partner_id
+          FROM channel.partner_members member
+          JOIN 会话用户 su ON su.id = member.user_id
+         WHERE member.member_role_code = 'partner_admin'
+           AND member.status_code = 'active'
+           AND member.ended_at IS NULL
+           AND member.archived_at IS NULL
+      ),
+      区管区域范围 AS (
+        SELECT DISTINCT su.region_id
+          FROM 会话用户 su
+          JOIN iam.user_roles user_role ON user_role.user_id = su.id
+          JOIN iam.roles role ON role.id = user_role.role_id AND role.status_code = 'active'
+         WHERE su.region_id IS NOT NULL AND role.role_code = 'region_manager'
+      ),
+      最新跟进 AS (
+        SELECT followup.opportunity_id, MAX(followup.followup_at) AS last_followup_at
+          FROM crm.opportunity_followups followup
+         GROUP BY followup.opportunity_id
+      ),
+      最新阶段 AS (
+        SELECT stage_history.opportunity_id, MAX(stage_history.changed_at) AS last_stage_at
+          FROM crm.opportunity_stage_history stage_history
+         GROUP BY stage_history.opportunity_id
+      ),
+      字段变更 AS (
+        SELECT audit_row.target_id, MAX(audit_row.created_at) AS last_changed_at
+          FROM audit.audit_logs audit_row
+         WHERE audit_row.module_code IN ('opportunity', 'opportunities')
+           AND audit_row.action_code = 'opportunity.updated'
+           AND COALESCE(audit_row.after_json->'changedFields', '[]'::jsonb)
+               ?| ARRAY['amount', 'expectedClose']::text[]
+         GROUP BY audit_row.target_id
+      ),
+      商机进展 AS (
+        SELECT opportunity.id, opportunity.opportunity_no, opportunity.customer_id,
+               opportunity.status_code, opportunity.owner_user_id, opportunity.partner_id,
+               COALESCE(opportunity.region_id, partner.region_id) AS region_id,
+               GREATEST(
+                 opportunity.created_at,
+                 COALESCE(followup.last_followup_at, opportunity.created_at),
+                 COALESCE(stage.last_stage_at, opportunity.created_at),
+                 COALESCE(field_change.last_changed_at, opportunity.created_at)
+               ) AS last_progress_at
+          FROM crm.opportunities opportunity
+          LEFT JOIN channel.partners partner ON partner.id = opportunity.partner_id
+          LEFT JOIN 最新跟进 followup ON followup.opportunity_id = opportunity.id
+          LEFT JOIN 最新阶段 stage ON stage.opportunity_id = opportunity.id
+          LEFT JOIN 字段变更 field_change ON field_change.target_id = opportunity.id::text
+         WHERE opportunity.deleted_at IS NULL
+      ),
+      客户进展 AS (
+        SELECT registration.id, registration.registration_no, registration.customer_id,
+               registration.owner_user_id, registration.partner_id,
+               COALESCE(registration.region_id, partner.region_id) AS region_id,
+               GREATEST(
+                 COALESCE(registration.approved_at, registration.created_at),
+                 COALESCE(
+                   latest_opportunity.last_progress_at,
+                   COALESCE(registration.approved_at, registration.created_at)
+                 )
+               ) AS last_progress_at
+          FROM crm.registrations registration
+          JOIN crm.customers customer ON customer.id = registration.customer_id
+          LEFT JOIN channel.partners partner ON partner.id = registration.partner_id
+          LEFT JOIN LATERAL (
+            SELECT MAX(opportunity.last_progress_at) AS last_progress_at
+              FROM 商机进展 opportunity
+             WHERE opportunity.customer_id = registration.customer_id
+          ) latest_opportunity ON true
+         WHERE registration.status_code IN ('approved', 'converted')
+           AND registration.deleted_at IS NULL
+           AND customer.deleted_at IS NULL
+      ),
+      超期明细 AS (
+        SELECT 'opportunity'::text AS aggregate_type, opportunity.id AS aggregate_id,
+               opportunity.opportunity_no AS business_no, customer.customer_name,
+               COALESCE(owner.display_name, owner.username, '未指派') AS owner_name,
+               COALESCE(partner.partner_name, '—') AS partner_name,
+               COALESCE(region.region_name, '—') AS region_name,
+               opportunity.last_progress_at,
+               ((CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
+                 - (opportunity.last_progress_at AT TIME ZONE 'Asia/Shanghai')::date) AS inactive_days
+          FROM 商机进展 opportunity
+          JOIN 会话用户 su ON true
+          JOIN crm.customers customer ON customer.id = opportunity.customer_id
+          LEFT JOIN iam.users owner ON owner.id = opportunity.owner_user_id
+          LEFT JOIN channel.partners partner ON partner.id = opportunity.partner_id
+          LEFT JOIN org.regions region ON region.id = opportunity.region_id
+         WHERE opportunity.status_code = 'active'
+           AND (
+             opportunity.owner_user_id = su.id
+             OR opportunity.partner_id IN (SELECT partner_id FROM 渠道管理员范围)
+             OR opportunity.region_id IN (SELECT region_id FROM 区管区域范围)
+           )
+        UNION ALL
+        SELECT 'registration', registration.id, registration.registration_no, customer.customer_name,
+               COALESCE(owner.display_name, owner.username, '未指派'),
+               COALESCE(partner.partner_name, '—'),
+               COALESCE(region.region_name, '—'),
+               registration.last_progress_at,
+               ((CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date
+                 - (registration.last_progress_at AT TIME ZONE 'Asia/Shanghai')::date)
+          FROM 客户进展 registration
+          JOIN 会话用户 su ON true
+          JOIN crm.customers customer ON customer.id = registration.customer_id
+          LEFT JOIN iam.users owner ON owner.id = registration.owner_user_id
+          LEFT JOIN channel.partners partner ON partner.id = registration.partner_id
+          LEFT JOIN org.regions region ON region.id = registration.region_id
+         WHERE (
+           registration.owner_user_id = su.id
+           OR registration.partner_id IN (SELECT partner_id FROM 渠道管理员范围)
+           OR registration.region_id IN (SELECT region_id FROM 区管区域范围)
+         )
+      ),
+      超期结果 AS (
+        SELECT *,
+               COUNT(*) OVER() AS total,
+               COUNT(*) FILTER (WHERE aggregate_type = 'registration') OVER() AS registration_count,
+               COUNT(*) FILTER (WHERE aggregate_type = 'opportunity') OVER() AS opportunity_count
+          FROM 超期明细
+         WHERE inactive_days > 30
+      )
+      SELECT aggregate_type, aggregate_id::text, COALESCE(business_no, '') AS business_no,
+             COALESCE(customer_name, '') AS customer_name,
+             COALESCE(owner_name, '未指派') AS owner_name,
+             COALESCE(partner_name, '—') AS partner_name,
+             COALESCE(region_name, '—') AS region_name,
+             to_char(last_progress_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD') AS last_progress_date,
+             inactive_days, total, registration_count, opportunity_count
+        FROM 超期结果
+       ORDER BY inactive_days DESC, last_progress_at ASC, aggregate_id
+       LIMIT $2
+      `,
+      [用户编号, 条数],
+    );
+    const first = result.rows[0];
+    return {
+      total: Number(first?.total ?? 0),
+      registrationCount: Number(first?.registration_count ?? 0),
+      opportunityCount: Number(first?.opportunity_count ?? 0),
+      items: result.rows.map(转换超30天未跟进),
+    };
   }
 
   public async 标记已读(用户: 消息当前用户, 通知编号: string): Promise<{ updated: boolean }> {
@@ -343,6 +538,20 @@ function 转换通知(row: 通知行): 消息通知摘要 {
     readAt: row.read_at?.toISOString() || null,
     archivedAt: row.archived_at?.toISOString() || null,
     expiresAt: row.expires_at?.toISOString() || null,
+  };
+}
+
+function 转换超30天未跟进(row: 超30天未跟进行): 超30天未跟进项 {
+  return {
+    aggregateType: row.aggregate_type,
+    aggregateId: row.aggregate_id,
+    businessNo: row.business_no || "",
+    customerName: row.customer_name || "",
+    ownerName: row.owner_name || "未指派",
+    partnerName: row.partner_name || "—",
+    regionName: row.region_name || "—",
+    lastProgressDate: row.last_progress_date,
+    inactiveDays: Number(row.inactive_days || 0),
   };
 }
 

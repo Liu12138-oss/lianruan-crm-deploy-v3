@@ -3286,3 +3286,39 @@ npm --workspace @lianruan/web run test:e2e
   - 应用回退：使用备份目录恢复 `compose/.env`、`docker-compose.yml`、`deploy.env`、`v3.env`，在 `/opt/lianruan-crm-v3/compose` 执行 `docker compose --env-file .env up -d --no-deps --force-recreate api-1 api-2 nginx`，再执行 `docker compose --env-file .env --profile message up -d --no-deps --force-recreate worker-message-critical worker-message-maintenance worker-message-integration`；旧镜像保留。
   - 数据回退：如需撤销本次规则和模板，执行 `/opt/lianruan-crm-v3/database/migrations/20261223_S10_059_客户商机未跟进升级提醒.rollback.sql`，并从 `migration.schema_migrations` 删除对应版本记录；历史通知和投递保留。
 - 边界：未修改客户、商机、报价、订单、渠道、账号等业务数据；未修改生产外部消息通道配置；Git 随本轮提交推送当前分支。
+
+### 2026-12-23 超过 30 天未跟进登录提醒（测试环境）
+
+- 用户需求：客户、商机超过 30 天后仍未更新时持续提醒，但仅在每次成功登录后提醒；不登录不检查、不生成站内重复消息、不推送外部通道。接收范围沿用负责人、同渠道管理员、所属区管。
+- 代码实现：
+  - API 新增只读接口 `GET /api/messages/inactivity-overdue`，复用 S10.59 最近有效进展口径，返回总数、客户数、商机数和最多 20 条明细；支持 1 至 100 条限制。
+  - 桌面端新增 `InactivityOverdueReminder.vue`，管理端、渠道端和移动布局接入；登录、单点登录、退出清理登录提醒标记，刷新不重复，重新登录再次弹出。
+  - 移动端静态页新增同一提示弹窗、登录标记清理和明细跳转；`mobile.html` 静态资源版本更新为 `mobile.css?v=10`、`message-client.js?v=2`、`mobile-app.js?v=23`。
+  - 不新增数据库迁移，不修改 Worker，不修改 7/14/30 天定时规则和外部消息通道。
+- 测试环境发布：
+  - API 首次 r1 因 PostgreSQL 保留字 `session_user` 作为别名导致查询 500，已改为 `su`，最终 API 版本 `3.0.0-stage10.20261223-inactivity-overdue-test-r2`；Nginx 版本 `3.0.0-stage10.20261223-inactivity-overdue-test-r1`。
+  - 发布目录：`/opt/lianruan-crm-v3/releases/inactivity-overdue-test-r1-20261223-174149`（Web）、`/opt/lianruan-crm-v3/releases/inactivity-overdue-test-r2-20261223-174424`（API）；备份：`/opt/lianruan-crm-v3/backups/local/inactivity-overdue-test-r1-20261223-174248`。
+- 测试环境验收：
+  - `zuomeijun` 登录后接口返回 14 条超期对象（客户 11、商机 3）；桌面端登录弹窗、刷新不重复、退出重登再次弹出、跳转客户列表均通过，控制台错误 0。
+  - 移动端登录弹窗、点击商机明细跳转详情、刷新不重复均通过；页面样式和横向布局正常。
+  - `/health/ready` 返回 API 新版本，数据库迁移仍为 103；业务计数与发布前一致；近 5 分钟 API 500 为 0、Nginx 错误为 0；登录提醒未新增站内通知。
+- 本地验证：API 与 Web 类型检查、构建通过；相关 API 测试 9 项、Web 测试 15 项通过；新增移动脚本 `node --check`、Prettier 检查通过。
+- 边界：本轮仅更新测试环境 `10.9.86.66`；生产 `10.20.3.10` 未连接、未修改；Git 未提交、未推送，待用户确认后再同步生产。
+
+### 2026-12-23 超过 30 天未跟进登录提醒同步生产（inactivity-overdue-prod-r1）
+
+- 用户确认：测试环境验收通过后按已确认方案同步生产。
+- 生产发布范围：
+  - API 基于 `3.0.0-stage10.20261223-inactivity-reminder-prod-r1` 仅覆盖 `message-store.js`、`message-routes.js` 及声明文件，发布为 `3.0.0-stage10.20261223-inactivity-overdue-prod-r1`；`api-1`、`api-2` 均健康。
+  - Nginx 基于 `3.0.0-stage10.20261223-inactivity-reminder-prod-r1` 构建生产专用前端，包含桌面登录提醒、管理端/渠道端布局接入、移动端静态提醒和登录标记清理，同时移除内部 CRM 页面与入口；`index.html`、`assets`、`mobile.html`、`mobile-app.js`、`message-client.js`、`mobile.css` 校验一致。
+  - 不重建 Worker，不执行数据库迁移，不修改外部消息通道和 7/14/30 天定时规则；数据库迁移数保持 99。
+- 发布目录与备份：
+  - 发布目录：`/opt/lianruan-crm-v3/releases/inactivity-overdue-prod-r1-20261223-174958`（`SHA256SUMS` 校验通过）。
+  - 备份目录：`/opt/lianruan-crm-v3/backups/local/inactivity-overdue-prod-r1-20261223-175019`（配置、Compose、旧目标 API 文件、旧 Nginx 入口和移动端静态文件、容器清单与业务基线）。
+- 生产验收：
+  - `/health/ready` 返回新版本，依赖正常，迁移数 99；`/`、`/login`、`/admin`、`/partner`、`/mobile.html`、`/mobile.html?scope=partner` 均 200；新入口脚本、提醒分片和移动端资源均 200；未登录查询接口返回 401。
+  - 生产只读 SQL 核对：`zuomeijun` 命中 13 条超期对象（客户 10、商机 3），与生产数据一致；生产页面与镜像未发现内部 CRM 引用。
+  - 发布前后业务计数一致：渠道 292、报备 369、客户 369、商机 280、报价 34、订单 24、账号 510、审批 346；`message.notifications` 保持 1352，登录提醒未新增站内通知；API 500 与 Nginx 错误均为 0。
+- 回退：恢复备份目录中的 `compose.env.before`、`docker-compose.yml.before`、`deploy.env.before`、`v3.env.before`，在 `/opt/lianruan-crm-v3/compose` 执行 `docker compose --env-file .env up -d --no-deps --force-recreate api-1 api-2 nginx`；旧镜像保留，无数据库回滚步骤。
+- 三端一致性复核（2026-12-24）：本地、测试环境和生产环境的 `message-store.js`、`message-routes.js` 以及移动端静态文件校验和一致；生产专用 Web 与测试环境 Web 功能一致，差异仅为测试环境保留的内部 CRM 页面。测试、生产容器均健康，无需重复重建或重启服务。
+- 边界：未修改业务表数据、Worker 和外部消息通道；Git 已随本轮提交推送当前分支。

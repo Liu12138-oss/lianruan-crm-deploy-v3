@@ -10,6 +10,7 @@ import type {
   消息当前用户,
   消息数据服务,
   消息通知查询,
+  超30天未跟进提醒,
 } from "../src/message-store.js";
 
 const 密码散列 = 创建密码散列("LrCRM@2026!", Buffer.from("0123456789abcdef"));
@@ -34,6 +35,7 @@ class 记录消息服务 implements 消息数据服务 {
   public 已读编号 = "";
   public 已归档编号 = "";
   public 偏好更新: 消息偏好更新 | null = null;
+  public 最后超期条数 = 0;
 
   public async 查询通知(用户: 消息当前用户, 查询: 消息通知查询) {
     this.最后用户 = 用户.username;
@@ -44,6 +46,12 @@ class 记录消息服务 implements 消息数据服务 {
   public async 查询未读数(用户: 消息当前用户) {
     this.最后用户 = 用户.username;
     return { unreadCount: 3 };
+  }
+
+  public async 查询超30天未跟进(用户: 消息当前用户, limit: number): Promise<超30天未跟进提醒> {
+    this.最后用户 = 用户.username;
+    this.最后超期条数 = limit;
+    return 测试超期提醒;
   }
 
   public async 标记已读(用户: 消息当前用户, 通知编号: string) {
@@ -113,6 +121,36 @@ const 测试偏好: 消息个人偏好 = {
   categoryPreferences: {},
 };
 
+const 测试超期提醒: 超30天未跟进提醒 = {
+  total: 2,
+  registrationCount: 1,
+  opportunityCount: 1,
+  items: [
+    {
+      aggregateType: "registration",
+      aggregateId: "a941e15c-b180-4dc2-88f4-84f74c4feaa1",
+      businessNo: "BB-zuomeijun-20260815-0001",
+      customerName: "常州同惠电子股份有限公司",
+      ownerName: "左梅君",
+      partnerName: "江苏汉联网络科技有限公司",
+      regionName: "江苏区",
+      lastProgressDate: "2026-08-15",
+      inactiveDays: 130,
+    },
+    {
+      aggregateType: "opportunity",
+      aggregateId: "b941e15c-b180-4dc2-88f4-84f74c4feaa2",
+      businessNo: "SJ-20260723-0001",
+      customerName: "常州中能电力科技有限公司",
+      ownerName: "左梅君",
+      partnerName: "江苏汉联网络科技有限公司",
+      regionName: "江苏区",
+      lastProgressDate: "2026-07-23",
+      inactiveDays: 153,
+    },
+  ],
+};
+
 async function 登录并创建应用() {
   const service = new 记录消息服务();
   const app = 创建应用({ env: 环境变量, messageService: service });
@@ -161,6 +199,38 @@ describe("统一消息接口", () => {
 
     expect(response.body.data).toEqual({ unreadCount: 3 });
     expect(service.最后用户).toBe("message_admin");
+  });
+
+  it("登录超30天未跟进提醒按会话主体和指定条数读取", async () => {
+    const service = new 记录消息服务();
+    const app = 创建应用({ env: 环境变量, messageService: service });
+    const agent = request.agent(app);
+    await agent
+      .post("/api/auth/login")
+      .send({ username: "message_admin", password: "LrCRM@2026!" })
+      .expect(200);
+
+    const response = await agent.get("/api/messages/inactivity-overdue?limit=10").expect(200);
+
+    expect(response.body.data).toEqual(测试超期提醒);
+    expect(service.最后用户).toBe("message_admin");
+    expect(service.最后超期条数).toBe(10);
+  });
+
+  it("未登录不能读取超30天未跟进提醒，非法条数返回 400", async () => {
+    const service = new 记录消息服务();
+    const app = 创建应用({ env: 环境变量, messageService: service });
+    const agent = request.agent(app);
+
+    const 未登录 = await request(app).get("/api/messages/inactivity-overdue").expect(401);
+    expect(未登录.body.error.code).toBe("V3_MESSAGE_AUTH_REQUIRED");
+
+    await agent
+      .post("/api/auth/login")
+      .send({ username: "message_admin", password: "LrCRM@2026!" })
+      .expect(200);
+    const 非法 = await agent.get("/api/messages/inactivity-overdue?limit=101").expect(400);
+    expect(非法.body.error.code).toBe("V3_MESSAGE_LIMIT_INVALID");
   });
 
   it("已读、归档和全部已读均使用当前会话主体", async () => {

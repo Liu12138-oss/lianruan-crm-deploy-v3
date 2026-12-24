@@ -5,6 +5,7 @@ import { useRoute } from "vue-router";
 
 import V2BatchActions from "../components/V2BatchActions.vue";
 import V2TopActions from "../components/V2TopActions.vue";
+import InactivityOverdueReminder from "../components/InactivityOverdueReminder.vue";
 import QuickQuoteDialog from "../features/quote/QuickQuoteDialog.vue";
 import { 当前页面主操作状态, 触发当前页面主操作 } from "../shared/actions/current-page-action.js";
 import { 当前列表导出状态, 触发当前列表导出 } from "../shared/export/current-list-export.js";
@@ -180,6 +181,7 @@ async function 退出() {
           产品资源平台
         </a>
         <V2TopActions ref="顶栏动作" :用户名="会话.用户名" />
+        <InactivityOverdueReminder />
         <span class="v2-顶部用户">
           <span class="v2-顶部头像">{{ 用户简称 }}</span>
           <span class="v2-顶部用户文案">

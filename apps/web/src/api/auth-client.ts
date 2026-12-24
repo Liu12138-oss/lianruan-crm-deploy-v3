@@ -266,6 +266,8 @@ function 清理登录未读提醒标记(): void {
   for (const 键 of [
     "lianruan_notification_login_prompted_admin",
     "lianruan_notification_login_prompted_partner",
+    "lianruan_overdue_login_prompted_admin",
+    "lianruan_overdue_login_prompted_partner",
   ]) {
     window.localStorage.removeItem(键);
   }

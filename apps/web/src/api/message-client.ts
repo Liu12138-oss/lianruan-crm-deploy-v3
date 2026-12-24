@@ -29,6 +29,25 @@ interface 统一消息列表 {
   nextCursor: string | null;
 }
 
+export interface 超30天未跟进项 {
+  aggregateType: "registration" | "opportunity";
+  aggregateId: string;
+  businessNo: string;
+  customerName: string;
+  ownerName: string;
+  partnerName: string;
+  regionName: string;
+  lastProgressDate: string;
+  inactiveDays: number;
+}
+
+export interface 超30天未跟进提醒 {
+  total: number;
+  registrationCount: number;
+  opportunityCount: number;
+  items: 超30天未跟进项[];
+}
+
 const 状态名称: Record<统一消息通知["statusCode"], string> = {
   unread: "未读",
   read: "已读",
@@ -122,6 +141,11 @@ export async function 查询统一消息列表(
 
 export async function 查询未读消息数(): Promise<{ unreadCount: number }> {
   return 请求<{ unreadCount: number }>("/api/messages/notifications/unread-count");
+}
+
+export function 查询超30天未跟进提醒(limit = 20): Promise<超30天未跟进提醒> {
+  const 条数 = Math.min(100, Math.max(1, Math.trunc(limit || 20)));
+  return 请求<超30天未跟进提醒>(`/api/messages/inactivity-overdue?limit=${条数}`);
 }
 
 /** 按游标读取统一消息，最多读取指定页数，避免消息中心一次性拉取无限历史。 */
